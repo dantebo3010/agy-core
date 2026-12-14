@@ -337,13 +337,22 @@ def main():
         )
         dirty_lines = [line for line in git_check.stdout.splitlines() if line.strip()]
 
-        # 仅关注受控代码与规范文件：.py, .json, .md
+        # 仅关注可执行代码与核心运行时配置（纯 .md 文档与普通数据 .json 变动免跑 pytest 兜底）
+        critical_configs = frozenset({
+            "pyproject.toml",
+            ".agents/hooks.json",
+            ".agents/mcp_config.json",
+            ".agents/rules/bloat_budget.json",
+        })
         for line in dirty_lines:
             rel_path = _extract_git_rel_path(line)
-            if any(rel_path.endswith(ext) for ext in [".py", ".json", ".md"]) and not any(
-                ignored in rel_path
-                for ignored in [".pytest_cache", ".snapshots", "__pycache__", "transcript", ".agents/memory"]
+            rel_norm = rel_path.replace("\\", "/")
+            if any(
+                ignored in rel_norm
+                for ignored in (".pytest_cache", ".snapshots", "__pycache__", "transcript", ".agents/memory")
             ):
+                continue
+            if rel_norm.endswith(".py") or rel_norm in critical_configs:
                 code_changes.append(rel_path)
 
         if not code_changes:

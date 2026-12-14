@@ -111,7 +111,7 @@ def test_extract_symbols_and_regex_line_filtering():
     local_user = "219" + "20"
     src = (
         "import re\n"
-        f"PAT = re.compile(r'C:\\\\Users\\\\{local_user}\\\\Desktop')\n"
+        f"PAT = re.compile(r'C:\\\\Users\\\\{local_user}\\\\Desktop')  # agy-allow-path-pattern\n"
         "def clean_fn():\n    return '/Users/<user>/Desktop'\n"
     )
     assert extract_python_symbols(src) == {"clean_fn"}

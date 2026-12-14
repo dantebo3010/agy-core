@@ -103,11 +103,11 @@ class TestCacheDropAndModelSwitchGuard(unittest.TestCase):
     def test_02_post_invocation_warns_dedups_and_never_blocks_pre_tool_use(self):
         payload = {"conversationId": self.conv_id, "transcriptPath": str(self.transcript_file)}
 
-        # 先构造 <40k / <30 步且仅有 1 次 drop + 2 次切模 -> 不应触发
+        # 先构造 <40k / <30 步且仅有 1 次 drop (>=45k) + 2 次切模 -> 不应触发
         base_entries = [
             {"type": "USER_INPUT", "content": "init"},
             {"type": "PLANNER_RESPONSE", "model": "gemini-4-hydrogen-medium", "input_tokens": 40_000, "cache_read_tokens": 0, "content": "a"},
-            {"type": "PLANNER_RESPONSE", "model": "gemini-4-neon-medium", "input_tokens": 35_000, "cache_read_tokens": 0, "content": "b"},
+            {"type": "PLANNER_RESPONSE", "model": "gemini-4-neon-medium", "input_tokens": 50_000, "cache_read_tokens": 0, "content": "b"},
             {"type": "PLANNER_RESPONSE", "model": "gemini-4-hydrogen-high", "input_tokens": 5_000, "cache_read_tokens": 30_000, "content": "c"},
         ]
         self.transcript_file.write_text("\n".join(json.dumps(e) for e in base_entries) + "\n", encoding="utf-8")
@@ -131,7 +131,7 @@ class TestCacheDropAndModelSwitchGuard(unittest.TestCase):
         sys_msg = res1["injectSteps"][0]["systemMessage"]["systemMessage"]
         self.assertIn("缓存断崖预警", sys_msg)
         self.assertIn("长窗切模预警", sys_msg)
-        self.assertIn("Never", sys_msg)
+        self.assertIn("新开窗口", sys_msg)
 
         # 同 checkpoint_sig 去重，不重复注入
         self.assertEqual(handle_post_invocation(payload, brain_dir=self.brain_dir, state_dir=self.state_dir)["injectSteps"], [])
@@ -152,9 +152,9 @@ class TestCacheDropAndModelSwitchGuard(unittest.TestCase):
         with open(self.transcript_file, "a", encoding="utf-8") as f:
             f.write(json.dumps({"type": "CHECKPOINT", "content": "compacted"}) + "\n")
             for m, inp, cr in [
-                ("gemini-4-hydrogen-medium", 35_000, 0),
-                ("gemini-4-neon-medium", 35_000, 0),
-                ("gemini-4-hydrogen-high", 35_000, 0),
+                ("gemini-4-hydrogen-medium", 50_000, 0),
+                ("gemini-4-neon-medium", 50_000, 0),
+                ("gemini-4-hydrogen-high", 50_000, 0),
             ]:
                 f.write(json.dumps({"type": "PLANNER_RESPONSE", "model": m, "input_tokens": inp, "cache_read_tokens": cr, "content": "x"}) + "\n")
 

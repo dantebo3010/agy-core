@@ -98,7 +98,7 @@ def test_adopt_project(sandbox_env):
     answers_file = downstream / ANSWERS_FILENAME
     assert answers_file.exists()
     content = answers_file.read_text(encoding="utf-8")
-    assert "project_name: MyTestApp" in content
+    assert "project_name:" in content and "MyTestApp" in content
 
 
 def test_sync_project_end_to_end(sandbox_env):

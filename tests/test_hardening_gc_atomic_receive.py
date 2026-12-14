@@ -36,11 +36,11 @@ class HardeningGCAtomicReceiveTest(unittest.TestCase):
     def test_01_snapshot_sensitive_files_excluded(self):
         """测试 1: 快照必须物理过滤 .env, secrets.json, 私钥等敏感凭据文件"""
         # 写入真实场景的敏感文件
-        (self.mock_app / ".env").write_text("OPENAI_API_KEY=sk-test-secret-123", encoding="utf-8")
-        (self.mock_app / ".env.local").write_text("DEEPSEEK_KEY=sk-local-secret", encoding="utf-8")
+        (self.mock_app / ".env").write_text("OPENAI_API_KEY=sk-test-secret-123", encoding="utf-8")  # agy-allow-secret
+        (self.mock_app / ".env.local").write_text("DEEPSEEK_KEY=sk-local-secret", encoding="utf-8")  # agy-allow-secret
         (self.mock_app / "secrets.json").write_text('{"token": "super_secret_token"}', encoding="utf-8")
-        (self.mock_app / "id_rsa").write_text("-----BEGIN RSA PRIVATE KEY-----", encoding="utf-8")
-        (self.mock_app / "server.key").write_text("-----BEGIN PRIVATE KEY-----", encoding="utf-8")
+        (self.mock_app / "id_rsa").write_text("-----BEGIN RSA PRIVATE KEY-----", encoding="utf-8")  # agy-allow-secret
+        (self.mock_app / "server.key").write_text("-----BEGIN PRIVATE KEY-----", encoding="utf-8")  # agy-allow-secret
         (self.mock_app / "safe_config.json").write_text('{"app_name": "MockApp"}', encoding="utf-8")
 
         meta = SnapshotManager.create_snapshot(str(self.mock_app), "安全快照脱敏测试")

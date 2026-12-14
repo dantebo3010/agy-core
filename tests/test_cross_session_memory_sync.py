@@ -190,14 +190,14 @@ class TestCrossSessionMemorySync(unittest.TestCase):
         mgr.sync_memory(
             cid=cid,
             goal="配置上游模型网关",
-            pitfalls=["临时硬编码测试 API_KEY=sk-1234567890abcdef12345678 报错 401"],
+            pitfalls=["临时硬编码测试 API_KEY=sk-1234567890abcdef12345678 报错 401"],  # agy-allow-secret
             verified_facts=[{"fact": "网关连通测试通过", "verified": False}],  # 故意传入 verified=False
             unverified_notes=["Bearer eyJhbGciOiJIUzI1NiJ9.secretpayload.sig 尚未验证有效期"],
         )
         data = mgr.load_latest_handover()
         raw_text = json.dumps(data, ensure_ascii=False)
         # 密钥必须被物理脱敏
-        self.assertNotIn("sk-1234567890abcdef12345678", raw_text)
+        self.assertNotIn("sk-1234567890abcdef12345678", raw_text)  # agy-allow-secret
         self.assertNotIn("secretpayload", raw_text)
         self.assertIn("[REDACTED]", raw_text)
         # verified=False 不得混入 verified_facts 毒化后续会话

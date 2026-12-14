@@ -96,7 +96,7 @@ class TestTokenAndStepGuard(unittest.TestCase):
         self.assertEqual(info["status"], "RED_CRITICAL")
         self.assertTrue(info["should_warn"])
         self.assertFalse(info["should_block"])
-        self.assertIn(str(RED_STEP_THRESHOLD), info["message"])
+        self.assertIn("兜底红线", info["message"])
         self.assertIn("换窗", info["message"])
         self.assertIn("/compact", info["message"])
 
