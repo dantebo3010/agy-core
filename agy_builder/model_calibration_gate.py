@@ -224,14 +224,15 @@ class ModelSwitchGate:
         return get_seed_registry_path()
 
     def _load_registry_entries(self) -> List[Dict[str, Any]]:
-        if not self.registry_path.is_file():
+        reg_path = self.registry_path
+        if not reg_path.is_file():
             return []
         try:
-            data = json.loads(self.registry_path.read_text(encoding="utf-8-sig"))
+            data = json.loads(reg_path.read_text(encoding="utf-8-sig"))
             entries = data.get("entries", [])
             return entries if isinstance(entries, list) else []
         except (OSError, ValueError) as exc:
-            logger.debug("读取模型校准账本异常 [%s]: %s", self.registry_path, exc)
+            logger.debug("读取模型校准账本异常 [%s]: %s", reg_path, exc)
             return []
 
     def _match_registry(
@@ -450,7 +451,8 @@ class ModelSwitchGate:
             should_stop = False
         else:
             if norm_mode == "strict":
-                decision = "stop_upgrade" if gap > 0 else "stop_downgrade"
+                is_upgrade = gap > 0 or (gap == 0 and allow_orch and not parsed.is_orchestrator)
+                decision = "stop_upgrade" if is_upgrade else "stop_downgrade"
                 should_stop = True
                 stop_message = (
                     f"⚠️ [严格选模提醒] 当前 `{parsed.raw}` 与推荐 `{rec_model}`（思考档 `{rec_thinking}`）存在档位差；"

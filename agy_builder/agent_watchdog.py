@@ -591,7 +591,7 @@ class AgentWatchdog:
                                         candidate_projects.append(clean_proj)
                 if candidate_projects:
                     # 过滤掉跨窗调用 gatekeeper.py 引入的“项目构建器”，优先识别真实业务工程
-                    biz_candidates = [p for p in candidate_projects if p != "项目构建器"]
+                    biz_candidates = [p for p in candidate_projects if p not in {"项目构建器", "agy-core", "AGY-OS"}]
                     if biz_candidates:
                         # 选取出现频次最高的业务工程
                         return collections.Counter(biz_candidates).most_common(1)[0][0]

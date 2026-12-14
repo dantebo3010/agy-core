@@ -12,31 +12,15 @@ from pathlib import Path
 from dataclasses import dataclass, field, asdict
 from typing import List, Dict, Any, Optional, Union
 
+from .atomic_fs import atomic_write_text as _fs_atomic_write_text, safe_read_text as _fs_safe_read_text
 from .file_lock import file_lock
 
 logger = logging.getLogger(__name__)
 
 
 def _atomic_write_text(path: Path, content: str) -> None:
-    """原子写入文本文件，使用进程/线程唯一临时名并对 Windows 并发写锁进行退避重试（原样保留换行符）。"""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp_path = path.with_name(f".{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
-    tmp_path.write_bytes(content.encode("utf-8"))
-    last_err: Optional[Exception] = None
-    for attempt in range(5):
-        try:
-            os.replace(tmp_path, path)
-            return
-        except PermissionError as exc:
-            last_err = exc
-            time.sleep(0.02 * (attempt + 1))
-    try:
-        if tmp_path.exists():
-            tmp_path.unlink()
-    except OSError as unlink_err:
-        logger.debug("清理原子写临时文件失败 [%s]: %s", tmp_path, unlink_err)
-    if last_err is not None:
-        raise last_err
+    """统一委托 atomic_fs 执行 fsync + O_EXCL + 原样保留换行符的原子写入。"""
+    _fs_atomic_write_text(path, content, encoding="utf-8", max_retries=5, newline="")
 
 @dataclass
 class ProjectState:
@@ -120,40 +104,51 @@ class StateManager:
         return Path(project_dir).resolve() / cls.STATE_FILENAME
 
     @classmethod
+    def _state_lock(cls, state_file: Path, *, blocking: bool = True, timeout: float = 2.0):
+        return file_lock(
+            state_file.parent / ".state_compact.lock",
+            blocking=blocking,
+            timeout=timeout,
+            stale_seconds=30.0,
+            reentrant=True,
+        )
+
+    @classmethod
     def init_or_load(cls, project_dir: Path, default_focus: str = "", default_tasks: Optional[List[str]] = None) -> ProjectState:
-        """初始化或读取现有 STATE.md"""
+        """初始化或读取现有 STATE.md（受跨进程锁保护，防并发初始化覆写）"""
         p_dir = Path(project_dir).resolve()
         state_file = cls.get_state_path(p_dir)
-        
-        if state_file.exists():
-            return cls.read_state(p_dir)
-        
-        # 首次生成
-        default_jit = (
-            f"- 涉及 {p_dir.name} 领域业务大纲与详细规约时 ➔ 按需查阅 `docs/specs/` (仅在命中具体任务时查阅，日常首读保持轻量)"
-        )
-        state = ProjectState(
-            project_name=p_dir.name,
-            phase="活跃开发中",
-            last_active=time.strftime('%Y-%m-%d %H:%M:%S'),
-            active_focus=default_focus or f"{p_dir.name} 核心架构演进与功能完善",
-            jit_specs=default_jit,
-            completed_milestones=["工程规范初始化", "装配反重力智能体规则与防爆装甲"],
-            pending_tasks=default_tasks or ["执行核心业务功能开发", "装配并运行轻量冒烟测试"],
-            rollback_snapshot="init"
-        )
-        cls.save_state(p_dir, state)
-        return state
-
+        with cls._state_lock(state_file):
+            if state_file.exists():
+                return cls.read_state(p_dir)
+            default_jit = (
+                f"- 涉及 {p_dir.name} 领域业务大纲与详细规约时 ➔ 按需查阅 `docs/specs/` (仅在命中具体任务时查阅，日常首读保持轻量)"
+            )
+            state = ProjectState(
+                project_name=p_dir.name,
+                phase="活跃开发中",
+                last_active=time.strftime('%Y-%m-%d %H:%M:%S'),
+                active_focus=default_focus or f"{p_dir.name} 核心架构演进与功能完善",
+                jit_specs=default_jit,
+                completed_milestones=["工程规范初始化", "装配反重力智能体规则与防爆装甲"],
+                pending_tasks=default_tasks or ["执行核心业务功能开发", "装配并运行轻量冒烟测试"],
+                rollback_snapshot="init"
+            )
+            cls.save_state(p_dir, state)
+            return state
 
     @classmethod
     def save_state(cls, project_dir: Path, state: ProjectState) -> Path:
-        """持久化保存 STATE.md"""
+        """持久化保存 STATE.md（与瘦身/微创更新共用跨进程锁）"""
         p_dir = Path(project_dir).resolve()
         p_dir.mkdir(parents=True, exist_ok=True)
         state_file = cls.get_state_path(p_dir)
-        state.last_active = time.strftime('%Y-%m-%d %H:%M:%S')
-        _atomic_write_text(state_file, state.to_markdown())
+        with cls._state_lock(state_file) as acquired:
+            if not acquired:
+                logger.warning("save_state 获取状态锁超时，放弃写入以防覆盖并发更新: %s", state_file)
+                return state_file
+            state.last_active = time.strftime('%Y-%m-%d %H:%M:%S')
+            _atomic_write_text(state_file, state.to_markdown())
         return state_file
 
     @classmethod
@@ -164,7 +159,7 @@ class StateManager:
         if not state_file.exists():
             return cls.init_or_load(p_dir)
 
-        text = state_file.read_text(encoding="utf-8")
+        text = _fs_safe_read_text(state_file, encoding="utf-8")
         
         # 解析工程名称
         p_name = p_dir.name
@@ -225,6 +220,14 @@ class StateManager:
             tests_count = int(m_verif.group(1))
             duration_ms = int(m_verif.group(2))
 
+        # 解析端口
+        runtime_ports: List[str] = []
+        m_ports = re.search(r"\*\*运行环境/服务端口\*\*：`([^`]+)`", text)
+        if m_ports:
+            raw_ports = m_ports.group(1).strip()
+            if raw_ports and not raw_ports.startswith("无独立服务端口"):
+                runtime_ports = [p.strip() for p in raw_ports.split(",") if p.strip()]
+
         # 解析快照
         snapshot = "latest"
         m_snap = re.search(r"\*\*最近安全快照\*\*：`([^`]+)`", text)
@@ -239,6 +242,7 @@ class StateManager:
             jit_specs=jit_specs,
             completed_milestones=completed,
             pending_tasks=pending,
+            runtime_ports=runtime_ports,
             latest_verification={
                 "status": verif_status,
                 "tests_count": tests_count,
@@ -283,6 +287,19 @@ class StateManager:
         if not s_path.is_file():
             return False
 
+        with cls._state_lock(s_path) as acquired:
+            if not acquired:
+                logger.warning("refresh_last_active 获取状态锁超时，跳过就地更新: %s", s_path)
+                return False
+            return cls._refresh_last_active_unlocked(s_path, timestamp=timestamp, snapshot_id=snapshot_id)
+
+    @classmethod
+    def _refresh_last_active_unlocked(
+        cls,
+        s_path: Path,
+        timestamp: Optional[str] = None,
+        snapshot_id: Optional[str] = None,
+    ) -> bool:
         raw_content = s_path.read_bytes().decode("utf-8", errors="replace")
         now_ts = (timestamp or "").strip() or time.strftime("%Y-%m-%d %H:%M:%S")
         new_content = raw_content
@@ -317,15 +334,20 @@ class StateManager:
 
     @classmethod
     def record_verification(cls, project_dir: Path, passed: bool, tests_count: int, duration_ms: int) -> None:
-        """更新最新的质量门禁记录"""
-        state = cls.read_state(project_dir)
-        state.latest_verification = {
-            "status": "PASS" if passed else "FAILED",
-            "tests_count": tests_count,
-            "duration_ms": duration_ms,
-            "timestamp": time.strftime('%Y-%m-%d %H:%M:%S')
-        }
-        cls.save_state(project_dir, state)
+        """更新最新的质量门禁记录（全过程持跨进程锁防 RMW 覆盖）"""
+        state_file = cls.get_state_path(Path(project_dir))
+        with cls._state_lock(state_file) as acquired:
+            if not acquired:
+                logger.warning("record_verification 获取状态锁超时，跳过更新: %s", state_file)
+                return
+            state = cls.read_state(project_dir)
+            state.latest_verification = {
+                "status": "PASS" if passed else "FAILED",
+                "tests_count": tests_count,
+                "duration_ms": duration_ms,
+                "timestamp": time.strftime('%Y-%m-%d %H:%M:%S')
+            }
+            cls.save_state(project_dir, state)
 
     @staticmethod
     def _is_newest_first(items: List[str], content: str) -> bool:
@@ -613,18 +635,20 @@ class StateManager:
                         app_res["compacted"] = True
                         app_res["archived_count"] = c_res.get("archived_count", 0)
 
-                    # 如果 STATE.md 缺少 JIT 路由表，自动注入
-                    s_text = s_file.read_text(encoding="utf-8")
-                    if "## 📚 领域规约按需路由" not in s_text:
-                        jit_block = (
-                            "\n## 📚 领域规约按需路由 (JIT Specifications)\n"
-                            "- 涉及具体业务大纲与领域规约时 ➔ 按需查阅 `docs/specs/` (仅在命中任务时查阅，日常首读保持轻量)\n\n"
-                        )
-                        if "## 📋 任务推进与交付看板" in s_text:
-                            s_text = s_text.replace("## 📋 任务推进与交付看板", jit_block + "## 📋 任务推进与交付看板")
-                        else:
-                            s_text += jit_block
-                        _atomic_write_text(s_file, s_text)
+                    # 如果 STATE.md 缺少 JIT 路由表，在跨进程锁保护下自动注入
+                    with cls._state_lock(s_file) as acquired:
+                        if acquired:
+                            s_text = _fs_safe_read_text(s_file, encoding="utf-8")
+                            if "## 📚 领域规约按需路由" not in s_text:
+                                jit_block = (
+                                    "\n## 📚 领域规约按需路由 (JIT Specifications)\n"
+                                    "- 涉及具体业务大纲与领域规约时 ➔ 按需查阅 `docs/specs/` (仅在命中任务时查阅，日常首读保持轻量)\n\n"
+                                )
+                                if "## 📋 任务推进与交付看板" in s_text:
+                                    s_text = s_text.replace("## 📋 任务推进与交付看板", jit_block + "## 📋 任务推进与交付看板")
+                                else:
+                                    s_text += jit_block
+                                _atomic_write_text(s_file, s_text)
                 else:
                     app_res["compacted"] = True
 

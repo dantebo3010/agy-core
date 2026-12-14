@@ -167,6 +167,31 @@ class TestCodifiedWorkflowAndHooks(unittest.TestCase):
         self.assertTrue(bool(res.get("snapshot_id")))
         self.assertTrue((self.workspace / "SESSION_HISTORY.md").exists())
 
+    def test_05_web_mcp_bridge_requires_daemon_and_forbids_start_process(self):
+        """测试 5: 外脑桥启动/重启必须使用 IsDaemon=True 且严禁 Start-Process"""
+        bat_cmd = r'cmd /c "c:\Users\21920\Desktop\项目构建器\tools\agy_web_mcp\启动Gemini外脑MCP桥.bat"'
+
+        # 1. 非 IsDaemon=True 启动 -> deny
+        res_no_daemon = handle_pre_tool_use({
+            "toolName": "run_command",
+            "toolArgs": {"CommandLine": bat_cmd, "IsDaemon": False},
+        })
+        self.assertEqual(res_no_daemon.get("decision"), "deny")
+
+        # 2. 即便 IsDaemon=True，若嵌套 Start-Process -> deny
+        res_start_proc = handle_pre_tool_use({
+            "toolName": "run_command",
+            "toolArgs": {"CommandLine": f"Start-Process -FilePath '{bat_cmd}'", "IsDaemon": True},
+        })
+        self.assertEqual(res_start_proc.get("decision"), "deny")
+
+        # 3. 直接使用 IsDaemon=True 运行 .bat -> allow
+        res_daemon_ok = handle_pre_tool_use({
+            "toolName": "run_command",
+            "toolArgs": {"CommandLine": bat_cmd, "IsDaemon": True},
+        })
+        self.assertEqual(res_daemon_ok.get("decision"), "allow")
+
 
 if __name__ == "__main__":
     unittest.main()

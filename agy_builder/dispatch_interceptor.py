@@ -77,10 +77,14 @@ def evaluate_tool_call(payload: Dict[str, Any]) -> Dict[str, str]:
     核心评估逻辑:
     输入反重力 PreToolUse Hook 的 JSON payload，输出 allow 或 deny
     """
-    tool_call = payload.get("toolCall", {})
-    name = tool_call.get("name", "")
-    args = tool_call.get("args", {})
-    cmd = args.get("CommandLine", "")
+    tool_call = payload.get("toolCall") if isinstance(payload, dict) else {}
+    if not isinstance(tool_call, dict):
+        tool_call = {}
+    name = str(tool_call.get("name") or "")
+    args = tool_call.get("args")
+    if not isinstance(args, dict):
+        args = {}
+    cmd = str(args.get("CommandLine") or "")
     cmd_lower = cmd.lower()
 
     # 1. 物理危险指令硬拦截 (不可逾越)
@@ -132,19 +136,16 @@ def main():
         sys.stderr.write(f"[DispatchInterceptor] stdio reconfigure failed: {reconf_err}\n")
 
     try:
-        input_data = sys.stdin.readline()
+        input_data = sys.stdin.read()
         if not input_data or not input_data.strip():
             sys.stdout.write(json.dumps({"decision": "allow"}) + "\n")
             sys.stdout.flush()
             return
         payload = json.loads(input_data)
+        decision = evaluate_tool_call(payload)
     except Exception as e:
-        sys.stderr.write(f"Failed to parse hook payload: {e}\n")
-        sys.stdout.write(json.dumps({"decision": "allow"}) + "\n")
-        sys.stdout.flush()
-        return
-
-    decision = evaluate_tool_call(payload)
+        sys.stderr.write(f"Failed to evaluate hook payload: {e}\n")
+        decision = {"decision": "allow"}
     sys.stdout.write(json.dumps(decision) + "\n")
     sys.stdout.flush()
 

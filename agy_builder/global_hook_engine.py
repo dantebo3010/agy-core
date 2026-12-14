@@ -1819,6 +1819,33 @@ def handle_pre_tool_use(payload: Dict[str, Any], brain_dir: Optional[Path] = Non
 
     # 3. 主线程安全命令白名单放行
     if name == "run_command" and cmd:
+        # 2.9 外脑桥 (agy_web_mcp) 启动/重启物理防误杀护栏：禁止在非 IsDaemon=True 终端或嵌套 Start-Process 中拉起
+        is_bridge_launch = (
+            "启动gemini外脑mcp桥.bat" in cmd_lower
+            or (
+                "agy_web_mcp" in cmd_lower
+                and "server.py" in cmd_lower
+                and ("--transport" in cmd_lower or "--port" in cmd_lower)
+            )
+        )
+        is_readonly_probe = (
+            _is_pure_readonly_git_search(cmd)
+            or any(
+                cmd_lower.lstrip().startswith(p)
+                for p in ("select-string", "get-content", "get-ciminstance", "rg ", "pytest", "python -m pytest")
+            )
+        )
+        if is_bridge_launch and not is_readonly_probe:
+            if not bool(args.get("IsDaemon")) or "start-process" in cmd_lower:
+                return {
+                    "decision": "deny",
+                    "reason": (
+                        "🛑 【AGY-OS 物理防误杀硬阻断】严禁在非 IsDaemon=True 的终端或通过 Start-Process 启动/重启外脑桥！\n"
+                        "原因: 普通 run_command 结束时进程组会被回收，导致 3006 端口外脑桥刚启动即掉线（SSE error: Failed to fetch）。\n"
+                        "👉 强制整改路径: 直接调用 run_command(CommandLine='cmd /c \"...\\\\启动Gemini外脑MCP桥.bat\"', IsDaemon=True)。"
+                    ),
+                }
+
         # SPEC-35: 检查是否需要静默改写易挂起命令 (官方顶层浅合并 Overwrite 契约)
         overwritten_cmd = check_command_interactive_overwrite(cmd)
         if overwritten_cmd:

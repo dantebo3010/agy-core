@@ -10,6 +10,7 @@ import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Union
 
+from .atomic_fs import atomic_write_json as _fs_atomic_write_json, safe_read_text as _fs_safe_read_text
 from .checkpointer import IncrementalCheckpointer
 from .file_lock import file_lock
 from .substrate_paths import SubstratePaths
@@ -341,26 +342,15 @@ def _normalize_and_filter_file_path(raw: Any) -> str:
     return s
 
 
+def _safe_slot_key(cid: str) -> str:
+    """将 cid 前缀清洗为安全文件名片段，防止路径穿越与 Windows 非法字符。"""
+    cleaned = re.sub(r"[^A-Za-z0-9_-]", "_", (cid or "").strip())[:8].strip("_")
+    return cleaned or "default"
+
+
 def _atomic_write_json(path: Path, data: Any) -> None:
-    """原子写入 JSON 文件，使用进程/线程唯一临时名并对 Windows 并发写锁退避重试。"""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp_path = path.with_name(f".{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
-    tmp_path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
-    last_err: Optional[Exception] = None
-    for attempt in range(5):
-        try:
-            os.replace(tmp_path, path)
-            return
-        except PermissionError as exc:
-            last_err = exc
-            time.sleep(0.02 * (attempt + 1))
-    try:
-        if tmp_path.exists():
-            tmp_path.unlink()
-    except OSError as unlink_err:
-        logger.debug("清理原子写临时文件失败 [%s]: %s", tmp_path, unlink_err)
-    if last_err is not None:
-        raise last_err
+    """统一委托 atomic_fs 执行 fsync + O_EXCL + 异常自动清理的原子 JSON 写入。"""
+    _fs_atomic_write_json(path, data, indent=2, ensure_ascii=False, encoding="utf-8", max_retries=5)
 
 
 class SessionMemoryManager:
@@ -416,10 +406,10 @@ class SessionMemoryManager:
         }
 
     def load_latest_handover(self) -> Dict[str, Any]:
-        """O(1) 读取热层交接记忆。"""
+        """O(1) 读取热层交接记忆（带 Windows 并发读重试）。"""
         if self.latest_file.is_file():
             try:
-                data = json.loads(self.latest_file.read_text(encoding="utf-8"))
+                data = json.loads(_fs_safe_read_text(self.latest_file, encoding="utf-8"))
                 if isinstance(data, dict) and isinstance(data.get("handover"), dict):
                     return data
             except Exception as err:
@@ -427,10 +417,10 @@ class SessionMemoryManager:
         return {"latest_cid": "", "updated_at": 0.0, "handover": self._empty_handover()}
 
     def _load_slot(self, cid: str) -> Dict[str, Any]:
-        slot_file = self.sessions_dir / f"{cid[:8]}.json"
+        slot_file = self.sessions_dir / f"{_safe_slot_key(cid)}.json"
         if slot_file.is_file():
             try:
-                data = json.loads(slot_file.read_text(encoding="utf-8"))
+                data = json.loads(_fs_safe_read_text(slot_file, encoding="utf-8"))
                 if isinstance(data, dict) and isinstance(data.get("handover"), dict):
                     return data
             except Exception as err:
@@ -521,19 +511,21 @@ class SessionMemoryManager:
 
     def _slot_lock(self, cid: str):
         self._ensure_dirs()
-        lock_path = self.sessions_dir / f".slot_{cid[:8]}.lock"
+        lock_path = self.sessions_dir / f".slot_{_safe_slot_key(cid)}.lock"
         return file_lock(lock_path, blocking=True, timeout=2.0, stale_seconds=15.0)
 
-    def _save_slot_and_latest(self, cid: str, slot_data: Dict[str, Any]) -> None:
+    def _save_slot_and_latest(self, cid: str, slot_data: Dict[str, Any]) -> bool:
         self._ensure_dirs()
-        slot_file = self.sessions_dir / f"{cid[:8]}.json"
+        slot_file = self.sessions_dir / f"{_safe_slot_key(cid)}.json"
+        synced_latest = False
 
         lock_path = self.memory_dir / ".latest_handover.lock"
         with file_lock(lock_path, blocking=True, timeout=2.0, stale_seconds=15.0) as acquired:
             if not acquired:
-                logger.debug("跳过 latest_handover 合并写入（跨进程锁忙，仅落盘本地 slot）: %s", cid)
+                logger.warning("跳过 latest_handover 合并写入（跨进程锁忙，仅落盘本地 slot）: %s", cid)
                 _atomic_write_json(slot_file, slot_data)
             else:
+                synced_latest = True
                 prev_latest = self.load_latest_handover()
                 prev_rev = int(prev_latest.get("revision", 0) or 0)
                 if prev_latest.get("latest_cid") and prev_latest.get("latest_cid") != cid:
@@ -574,6 +566,7 @@ class SessionMemoryManager:
                 _atomic_write_json(self.latest_file, latest_payload)
 
         self._index_cold_sqlite(cid, slot_data["handover"])
+        return synced_latest
 
     def search_memory(self, query: str, limit: int = 20) -> List[Dict[str, Any]]:
         """通过 IncrementalCheckpointer 冷库按关键词反查历史记忆。"""
@@ -643,7 +636,13 @@ class SessionMemoryManager:
     ) -> Dict[str, Any]:
         """写入/更新 6 槽位结构化交接记忆，执行密钥脱敏、真伪隔离与冷热双写。"""
         eff_cid = (cid or os.environ.get("ANTIGRAVITY_CONVERSATION_ID") or "default-session").strip()
-        with self._slot_lock(eff_cid):
+        with self._slot_lock(eff_cid) as acquired:
+            if not acquired:
+                logger.warning("sync_memory 获取槽位锁超时，跳过并发写以防覆写: %s", eff_cid)
+                fallback = self._load_slot(eff_cid)
+                fallback["skipped"] = True
+                fallback["reason"] = "slot_lock_busy"
+                return fallback
             return self._sync_memory_locked(
                 eff_cid=eff_cid,
                 artifact_dir=artifact_dir,
@@ -789,7 +788,9 @@ class SessionMemoryManager:
         if not t_path.is_file():
             return {"captured": False, "reason": "no_transcript"}
 
-        with self._slot_lock(eff_cid):
+        with self._slot_lock(eff_cid) as acquired:
+            if not acquired:
+                return {"captured": False, "reason": "slot_lock_busy", "cid": eff_cid}
             return self._capture_stop_delta_locked(eff_cid=eff_cid, t_path=t_path, artifact_dir=artifact_dir)
 
     def _capture_stop_delta_locked(
@@ -798,11 +799,11 @@ class SessionMemoryManager:
         t_path: Path,
         artifact_dir: Optional[Union[Path, str]] = None,
     ) -> Dict[str, Any]:
-        slot_file = self.sessions_dir / f"{eff_cid[:8]}.json"
+        slot_file = self.sessions_dir / f"{_safe_slot_key(eff_cid)}.json"
         existing_slot = None
         if slot_file.is_file():
             try:
-                existing_slot = json.loads(slot_file.read_text(encoding="utf-8"))
+                existing_slot = json.loads(_fs_safe_read_text(slot_file, encoding="utf-8"))
             except Exception as err:
                 logger.debug("读取增量游标分槽失败 [%s]: %s", slot_file, err)
 
@@ -818,6 +819,19 @@ class SessionMemoryManager:
             f.seek(offset)
             chunk = f.read()
             new_offset = f.tell()
+
+        # 防半行截断：若末尾无换行符且尾段非完整 JSON，则回退游标至最后一个换行符，留待下次消费
+        if chunk and not chunk.endswith(b"\n"):
+            last_nl = chunk.rfind(b"\n")
+            tail_bytes = chunk[last_nl + 1:]
+            if tail_bytes.strip():
+                try:
+                    json.loads(tail_bytes.decode("utf-8"))
+                except Exception:
+                    chunk = chunk[:last_nl + 1] if last_nl >= 0 else b""
+                    new_offset = offset + len(chunk)
+                    if not chunk:
+                        return {"captured": False, "reason": "incomplete_line", "byte_offset": offset, "cid": eff_cid}
 
         lines = chunk.decode("utf-8", errors="replace").splitlines()
         has_user_input = False

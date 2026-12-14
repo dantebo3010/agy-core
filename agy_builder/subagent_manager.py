@@ -576,7 +576,7 @@ trigger: always_on
 
         p_name = p.name.lower()
         # 母港特异性识别：项目构建器自身永远是 software 软件工程母港
-        if p_name in ["项目构建器", "agy_builder", "agy-builder"] or (p / "agy_builder").is_dir():
+        if p_name in ["项目构建器", "agy_builder", "agy-builder", "agy-core", "agy-os"] or (p / "agy_builder").is_dir():
             return "software"
 
         files = []

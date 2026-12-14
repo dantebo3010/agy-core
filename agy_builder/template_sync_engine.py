@@ -30,6 +30,7 @@ logger = logging.getLogger(__name__)
 _paths = SubstratePaths()
 
 DEFAULT_TEMPLATE_NAME = "反重力标准空白工程模板"
+EXCLUDED_INFRA_APPS = frozenset({"项目构建器", "反重力标准空白工程模板", "AGY-OS", "agy-core"})
 ANSWERS_FILENAME = ".copier-answers.yml"
 ANSWERS_JINJA_FILENAME = "{{ _copier_conf.answers_file }}.jinja"
 
@@ -268,7 +269,10 @@ class TemplateSyncEngine:
                 )
                 snapshot_id = snap_res.get("snapshot_id")
             except Exception as e:
-                logger.debug("创建前置快照异常: %s", e)
+                logger.error("创建前置快照失败，中止同步 [%s]: %s", p.name, e)
+                return {"success": False, "project_name": p.name, "error": f"前置快照失败，已中止覆盖: {e}"}
+            if not snapshot_id:
+                return {"success": False, "project_name": p.name, "error": "前置快照未返回有效 snapshot_id，已中止覆盖"}
 
         if dry_run:
             return {
@@ -302,11 +306,19 @@ class TemplateSyncEngine:
             )
             update_duration_ms = round((time.time() - start_time) * 1000, 2)
         except Exception as e:
-            logger.debug("Copier run_update 执行异常 [%s]: %s", p.name, e)
+            logger.error("Copier run_update 执行异常 [%s]: %s", p.name, e)
+            rolled_back = False
+            if snapshot_id:
+                try:
+                    SnapshotManager.restore_snapshot(str(p), snapshot_id)
+                    rolled_back = True
+                except Exception as rb_err:
+                    logger.error("自动回滚失败 [%s -> %s]: %s", p.name, snapshot_id, rb_err)
             return {
                 "success": False,
                 "project_name": p.name,
                 "snapshot_id": snapshot_id,
+                "rolled_back": rolled_back,
                 "error": f"run_update 失败: {e}"
             }
 
@@ -369,6 +381,8 @@ class TemplateSyncEngine:
 
         for child in sorted(target_fleet.iterdir()):
             if not child.is_dir() or child.name.startswith("."):
+                continue
+            if child.name in EXCLUDED_INFRA_APPS:
                 continue
             if skip_template and child.name == template_name:
                 continue

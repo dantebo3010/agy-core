@@ -12,14 +12,18 @@ AGY-OS 跨进程轻量文件锁基座 (纯 Python 标准库, Windows + POSIX 兼
 """
 from __future__ import annotations
 
+import errno
 import json
 import os
 import random
+import threading
 import time
 import uuid
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Iterator, Optional, Union
+from typing import Dict, Iterator, Optional, Tuple, Union
+
+_THREAD_LOCKS = threading.local()
 
 if os.name == "nt":
     import msvcrt
@@ -76,30 +80,35 @@ def is_pid_alive(pid: int) -> bool:
         return False
 
 
-def _acquire_os_lock(lock_path: Path, token: str) -> Optional[int]:
-    """打开持久化锁文件并尝试获取 OS 非阻塞排他锁；成功返回 fd，失败返回 None。"""
-    lock_path.parent.mkdir(parents=True, exist_ok=True)
+def _is_lock_busy_error(exc: OSError) -> bool:
+    winerr = getattr(exc, "winerror", None)
+    if os.name == "nt" and winerr in (5, 32, 33):
+        return True
+    return isinstance(exc, PermissionError) or exc.errno in (
+        errno.EACCES,
+        errno.EAGAIN,
+        errno.EDEADLK,
+        getattr(errno, "EWOULDBLOCK", errno.EAGAIN),
+    )
+
+
+def _acquire_os_lock(lock_path: Path, token: str) -> Tuple[Optional[int], bool]:
+    """打开持久化锁文件并尝试获取 OS 非阻塞排他锁；返回 (fd, retryable)。"""
     fd: Optional[int] = None
+    locked = False
     try:
+        lock_path.parent.mkdir(parents=True, exist_ok=True)
         fd = os.open(str(lock_path), os.O_CREAT | os.O_RDWR, 0o600)
         if os.name == "nt":
-            if os.fstat(fd).st_size == 0:
-                try:
-                    os.write(fd, b" ")
-                except OSError:  # intentional: 并发初始化字节 0 时允许后续 seek+locking 竞争
-                    pass
             os.lseek(fd, 0, os.SEEK_SET)
             msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
         else:
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        locked = True
 
         try:
             payload = json.dumps(
-                {
-                    "pid": os.getpid(),
-                    "token": token,
-                    "created_at": time.time(),
-                },
+                {"pid": os.getpid(), "token": token, "created_at": time.time()},
                 ensure_ascii=False,
             ).encode("utf-8")
             os.lseek(fd, 0, os.SEEK_SET)
@@ -107,14 +116,25 @@ def _acquire_os_lock(lock_path: Path, token: str) -> Optional[int]:
             os.ftruncate(fd, len(payload))
         except OSError:  # intentional: 诊断元数据写入属尽力而为，不影响排他锁持有
             pass
-        return fd
-    except OSError:
-        if fd is not None:
+        return fd, False
+    except OSError as exc:
+        if locked:
+            _release_os_lock(fd)
+        elif fd is not None:
             try:
                 os.close(fd)
             except OSError:  # intentional: best-effort fd cleanup on failed acquire
                 pass
-        return None
+        return None, _is_lock_busy_error(exc)
+    except BaseException:
+        if locked:
+            _release_os_lock(fd)
+        elif fd is not None:
+            try:
+                os.close(fd)
+            except OSError:  # intentional: best-effort fd cleanup on interrupt
+                pass
+        raise
 
 
 def _release_os_lock(fd: Optional[int]) -> None:
@@ -144,6 +164,7 @@ def file_lock(
     timeout: float = 1.5,
     stale_seconds: float = 30.0,
     poll_interval: float = 0.02,
+    reentrant: bool = False,
 ) -> Iterator[bool]:
     """
     跨进程文件锁上下文管理器 (签名保持向后兼容，stale_seconds 保留参数位)。
@@ -152,23 +173,42 @@ def file_lock(
     - blocking=False: 仅非阻塞试抢一次，yield True/False。
     """
     del stale_seconds  # 内核级锁在持锁进程死亡时由 OS 自动释放，无需按 mtime 强删
-    path = Path(lock_path)
+    path = Path(lock_path).resolve()
+    lock_key = str(path).lower() if os.name == "nt" else str(path)
+    held: Dict[str, int] = getattr(_THREAD_LOCKS, "held", None)
+    if held is None:
+        held = {}
+        _THREAD_LOCKS.held = held
+
+    if reentrant and held.get(lock_key, 0) > 0:
+        held[lock_key] += 1
+        try:
+            yield True
+        finally:
+            held[lock_key] -= 1
+            if held[lock_key] <= 0:
+                held.pop(lock_key, None)
+        return
+
     token = uuid.uuid4().hex
     lock_fd: Optional[int] = None
 
     try:
-        lock_fd = _acquire_os_lock(path, token)
-        if lock_fd is None and blocking and timeout > 0:
+        lock_fd, retryable = _acquire_os_lock(path, token)
+        if lock_fd is None and retryable and blocking and timeout > 0:
             deadline = time.monotonic() + float(timeout)
             base_sleep = max(0.005, float(poll_interval))
             while time.monotonic() < deadline:
                 sleep_s = min(base_sleep * (0.5 + random.random()), max(0.001, deadline - time.monotonic()))
                 time.sleep(sleep_s)
-                lock_fd = _acquire_os_lock(path, token)
-                if lock_fd is not None:
+                lock_fd, retryable = _acquire_os_lock(path, token)
+                if lock_fd is not None or not retryable:
                     break
 
+        if lock_fd is not None:
+            held[lock_key] = 1
         yield lock_fd is not None
     finally:
         if lock_fd is not None:
+            held.pop(lock_key, None)
             _release_os_lock(lock_fd)
