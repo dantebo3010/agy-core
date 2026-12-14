@@ -320,3 +320,38 @@ def test_positive_web_offload_colloquial_routing(prompt: str):
 def test_web_offload_negative_receive_and_micro(prompt: str):
     decision = HarnessNecessityGate().evaluate(prompt)
     assert decision.action == "none", f"外脑分流误触发: {prompt!r} -> {decision.to_dict()}"
+
+
+# ---------------------------------------------------------------------------
+# 7. 聊天(Fast) vs 任务模式(Planning) 判别路由 (plan_mode)
+# ---------------------------------------------------------------------------
+@pytest.mark.parametrize(
+    "prompt",
+    [
+        "分步实现权限校验和审计日志接入",
+        "跨模块重构配置加载和路由分发逻辑",
+        "先出一份改造计划，然后再改代码落地",
+    ],
+)
+def test_positive_plan_mode_routing(prompt: str):
+    decision = HarnessNecessityGate().evaluate(prompt)
+    assert decision.action == "plan_mode", f"任务模式路由漏判: {prompt!r} -> {decision.to_dict()}"
+    assert decision.recommended_slash == "/plan"
+    res = build_pre_invocation_response({"invocationNum": 1, "lastUserInput": prompt})
+    assert "injectSteps" in res
+    sys_msg = res["injectSteps"][0]["systemMessage"]["systemMessage"]
+    assert "/plan" in sys_msg
+    assert any(k in sys_msg for k in ("自主判断", "不强制"))
+
+
+@pytest.mark.parametrize(
+    "prompt",
+    [
+        "接外脑球，把刚给的跨模块补丁落地",
+        "把 config.py 里的超时时间改成 30 秒",
+        "帮我查一下跨模块调用是在哪定义的",
+    ],
+)
+def test_negative_plan_mode_routing(prompt: str):
+    decision = HarnessNecessityGate().evaluate(prompt)
+    assert decision.action == "none", f"任务模式路由误触发: {prompt!r} -> {decision.to_dict()}"

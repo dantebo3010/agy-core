@@ -125,6 +125,16 @@ _WEB_OFFLOAD_ANALYSIS_CORE_RE = re.compile(
     re.IGNORECASE,
 )
 
+_PLAN_MODE_RE = re.compile(
+    r"(?:"
+    r"(?:分步|分阶段|按步骤|端到端|全链路).*(?:实现|开发|改造|重构|打通|落地|接入)"
+    r"|(?:跨(?:模块|文件|层)|多(?:个)?(?:文件|模块)).*(?:重构|改造|实现|修改|联调|适配|迁移)"
+    r"|(?:重构|改造|联调|适配|迁移).*(?:跨(?:模块|文件|层)|多(?:个)?(?:文件|模块)|整套|整个)"
+    r"|先(?:出|给|制定|列)(?:个|一份)?(?:实施|改造|重构|开发)?(?:计划|方案|步骤).*(?:再|然后)(?:改|写|实现|落地|执行)"
+    r")",
+    re.IGNORECASE,
+)
+
 
 def _matches_web_offload(text: str) -> bool:
     """判别是否命中 Z 轴外脑分流（高置信显式词 / 禁写深度分析 / 广度x深度口语化双槽位）。"""
@@ -142,7 +152,7 @@ def _matches_web_offload(text: str) -> bool:
 class HarnessDecision:
     """X 轴 Harness 执行拓扑判别结果。"""
 
-    action: str = "none"  # none | workflow | swarm | grill | design_spec | slash_hint | web_offload
+    action: str = "none"  # none | workflow | swarm | grill | design_spec | slash_hint | web_offload | plan_mode
     confidence: float = 0.0
     reason: str = ""
     recommended_tool: str = ""
@@ -330,6 +340,20 @@ class HarnessNecessityGate:
                 ),
                 user_markdown="🌐 **可选外脑分流**：此类高读/长上下文/重脑暴活可先交 Gemini 网页外脑（`agy-web-mcp`）省本地额度，分析完回本窗口说 **“接外脑球”** 轻量审查落盘验收。",
             )
+
+        if not _WEB_OFFLOAD_EXCLUDE_RE.search(text) and _PLAN_MODE_RE.search(text):
+            return HarnessDecision(
+                action="plan_mode",
+                confidence=0.86,
+                reason="multi_step_or_cross_file_implementation",
+                recommended_slash="/plan",
+                advisory_text=_build_advisory(
+                    "检测到跨文件/多步实现或改造任务",
+                    "若当前处于聊天(Fast)模式，建议切换至任务模式（Planning / `/plan`）先锁计划再落盘",
+                ),
+                user_markdown="💡 **可选模式建议**：此类多步/跨文件改造建议使用客户端 **任务模式（Planning / `/plan`）** 先锁定方案再执行；简单小改留在聊天模式即可。",
+            )
+
         return HarnessDecision(reason="default_single_track")
 
 

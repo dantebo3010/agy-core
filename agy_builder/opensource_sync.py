@@ -35,6 +35,8 @@ _DOC_GEMINI_RE = re.compile(
 # 本地私有垂直业务模块：绝不进入公版仓库
 PRIVATE_VERTICAL_MODULES: frozenset[str] = frozenset(
     {
+        "briefing_plugin.py",
+        "flyline_handlers_plugin.py",
         "chaebol_transplant_packager.py",
         "korea_de_ai_armor.py",
         "romance_domain_validators.py",
@@ -876,9 +878,9 @@ class OpenSourceExporter:
                         rel = fix_f.relative_to(src).as_posix()
                         cls._copy_clean_file(fix_f, out / rel, rel, copied_files, excluded_files, effective_forbidden_tokens)
 
-        # 9. 强制出口门禁 A: 隐私与硬编码路径扫描（覆盖 JSON 与 TXT）
+        # 9. 强制出口门禁 A: 隐私与硬编码路径扫描（覆盖脚本、网页与配置文件）
         scan_targets: List[Path] = []
-        for ext in ("*.py", "*.md", "*.toml", "*.yml", "*.yaml", "*.example", "*.json", "*.txt"):
+        for ext in ("*.py", "*.md", "*.toml", "*.yml", "*.yaml", "*.example", "*.json", "*.txt", "*.sh", "*.bat", "*.ps1", "*.html", "*.svg", "*.ini"):
             scan_targets.extend(out.rglob(ext))
         leaks = scan_portability_leaks(scan_targets, forbidden_tokens=effective_forbidden_tokens)
         if leaks:

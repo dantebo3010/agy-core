@@ -1,9 +1,13 @@
 """
 Antigravity 2.0 & Gemini Project Builder - Templates & Skills Registry
 """
+import logging
+from importlib.metadata import entry_points
 from typing import Dict, List
 from .models import ProjectTemplate, SkillConfig, MCPServerConfig, RuleConfig, SubagentConfig
 from .embedded_manager import get_lifecycle_skill_content
+
+_registry_logger = logging.getLogger("agy_builder.templates_registry")
 
 # 已收归客户端原生能力或全局规则/Hook，严禁再默认复制到业务项目私有目录的旧通用技能
 LEGACY_GENERIC_SKILLS = ("generative-ui-expert", "git-workflow-pro", "security-auditor")
@@ -324,73 +328,6 @@ description: 红楼章节交付 Generative UI 仪表盘技能。
 """
         }
     ),
-    "soul-mirror-analyst": SkillConfig(
-        id="soul-mirror-analyst",
-        name="微信无损心智镜像分析专家",
-        category="认知心理与自省",
-        description="专为反重力 2.0 打造的零压缩心智分析技能。深度解构微信长程对话中的语言潜意识、情绪周期、多重面具与重大人生观演进。",
-        files={
-            "SKILL.md": """---
-name: soul-mirror-analyst
-description: 微信无损心智镜像分析技能，坚持全时序零压缩原则，解析语言潜意识、关系面具、情绪周期与思维盲区。
----
-
-# 微信无损心智镜像分析专家 (Soul Mirror Analyst)
-
-## 核心准则
-1. **绝对零压缩 (Zero-Compression)**: 严禁将长对话截断或粗暴提炼成摘要。完整保留消息发送间隔（秒回 vs 迟回）、语气词、标点换行与连续多轮互动细节。
-2. **四维心智解构**:
-   - **语言潜意识之镜**: 口癖、防御性词汇与潜在焦虑源。
-   - **社会面具之镜**: 面向父母、死党、同事、亲密伴侣时不同的防御姿态与情绪表达。
-   - **时间演化之镜**: 跨越年度对比，识别重大人生转折点上的心智进阶。
-   - **盲区透视**: 捕捉使用者反复出现却未曾察觉的情绪死循环。
-"""
-        }
-    ),
-    "socratic-companion": SkillConfig(
-        id="socratic-companion",
-        name="苏格拉底内省对话伙伴",
-        category="自我认知与反思",
-        description="基于全量真实聊天记忆，像知己与导师一样进行苏格拉底式发问，启发使用者自我理解与认知突破。",
-        files={
-            "SKILL.md": """---
-name: socratic-companion
-description: 苏格拉底内省对话伙伴技能。不评判、不迎合，调用历史真实对话证据帮助使用者看清当下的自己。
----
-
-# 苏格拉底内省对话伙伴 (Socratic Companion)
-
-## 对话原则
-1. **真实证据锚定**: 面对用户的当下困惑，优先从全量无损历史记录中调取使用者过去相似情境下的真实态度。
-2. **反思式提问**: 扮演心灵之镜，用提问引导自我觉察（“两年前你也曾面临同样的纠结，当时你在乎的是自由，现在呢？”）。
-3. **温暖而客观**: 保持中立与慈悲，陪伴使用者看见未曾被自己理解的内心部分。
-"""
-        }
-    ),
-    "clinical-psychologist-mirror": SkillConfig(
-        id="clinical-psychologist-mirror",
-        name="临床心理医生心智解码专家",
-        category="深度心理分析与诊疗",
-        description="专为深度自我读懂打造的临床级心理医生技能。基于心理动力学、客体关系与自体心理学，剖析潜意识防御机制、真假自我张力、荣格阴影代偿与核心依恋图式。",
-        files={
-            "SKILL.md": """---
-name: clinical-psychologist-mirror
-description: 临床心理医生心智解码技能。拒绝表面廉价安慰，像温尼科特与科胡特式自体心理大师一样，深度剖析使用者的防御机制与潜意识欲望。
----
-
-# 临床心理医生心智解码专家 (Clinical Psychologist Mirror)
-
-## 核心诊疗准则
-1. **拒绝廉价安抚 (No Empty Cheerleading)**: 不说空洞的“加油/抱抱你”，而是直击潜意识防御根源，说出使用者一直未能言明的深层动机。
-2. **防御机制解码**:
-   - **理智化 (Intellectualization)**: 用抽象理论与学习来阻断对现实痛苦的真实感知；
-   - **反向形成 (Reaction Formation)**: 内心愤怒却表现为极致客气与过度顺从；
-   - **口唇期退行 (Oral Regression)**: 深夜暴食与外卖作为母体吸吮般的减压代偿；
-   - **躯体化 (Somatization)**: 心理压抑直接显现为 HRV 暴跌与深睡缺失。
-3. **真假自我整合**: 陪伴使用者识别“为了生存而懂事的假自我”，为被压抑在深夜的“真自我”提供一个足够好的容纳空间（Holding Environment）。
-"""
-        }
-    ),
     "token-guard": SkillConfig(
         id="token-guard",
         name="Token 健康度巡检与高水位熔断护卫",
@@ -408,66 +345,6 @@ description: 反重力客户端专属的 Token 消耗监控、健康度巡检与
 ```powershell
 python ~/.gemini/config/skills/token-guard/scripts/token_guard.py
 ```
-"""
-        }
-    ),
-    "grid-audit-expert": SkillConfig(
-        id="grid-audit-expert",
-        name="配网工程质检与倒推审计专家",
-        category="工程与电网合规",
-        description="专为电网配网基建工程定制，精通南网/国网安规、隐蔽工程质量验收规范及规建中心综合检查倒推核查标准。",
-        files={
-            "SKILL.md": """---
-name: grid-audit-expert
-description: 配网工程质检与倒推审计专家技能。精通南网安规、电杆埋深卡盘规范与规建中心综合检查倒推证据链审查。
----
-
-# 配网工程质检与倒推审计专家 (Grid Audit Expert)
-
-## 核心职责
-1. **规建中心综合检查对照**: 依据南网/国网规程规范，针对隐蔽工程（基坑深度、卡盘装设、接地埋深与焊接防腐）开展 100% 对标审查。
-2. **倒推证据链审查**: 掌握刑侦级“由果溯因”倒推穿透逻辑，排查施工水印时间与施工作业票、站班会时间逻辑自洽性。
-3. **整改单与卷宗交付**: 自动生成符合咨询审计标准的《质量安全隐患限期整改通知单》与迎检综合卷宗。
-"""
-        }
-    ),
-    "document-vision-verifier": SkillConfig(
-        id="document-vision-verifier",
-        name="图纸与现场施工影像智能核验",
-        category="多模态图像质检",
-        description="利用多模态视觉模型对施工水印打卡照片、标尺刻度、卡盘绑扎及人员 PPE 穿戴进行图纸双向交叉核查。",
-        files={
-            "SKILL.md": """---
-name: document-vision-verifier
-description: 图纸与现场施工影像智能核验技能。实现工程设计图纸与现场实拍照片的图文双向交叉比对。
----
-
-# 图纸与现场施工影像智能核验 (Document Vision Verifier)
-
-## 核心功能
-- **标尺与埋深识别**: 自动识读基坑标尺刻度，对标 10kV 12m/15m 电杆标准埋深门槛。
-- **卡盘与隐蔽实体核查**: 判定卡盘数量、受拉方向及抱箍紧固状态。
-- **安全文明施工与 PPE**: 自动检测安全帽系紧下颌带、反光背心及双钩安全带。
-"""
-        }
-    ),
-    "backward-traceability-engine": SkillConfig(
-        id="backward-traceability-engine",
-        name="咨询级全流程倒推与证据链穿透引擎",
-        category="审计与管理闭环",
-        description="深度落实咨询服务部领导提出的倒推管理理念，逆向排查时间链断裂、材料采购消耗失衡与虚假补票造假。",
-        files={
-            "SKILL.md": """---
-name: backward-traceability-engine
-description: 咨询级全流程倒推管理技能。由果溯因逆向穿透核查时间链闭环、材料平衡与审批真实性。
----
-
-# 咨询级全流程倒推管理引擎 (Backward Traceability Engine)
-
-## 倒推核验维度
-1. **时间链由果溯因**: 施工实拍时间 ➔ 旁站监理时间 ➔ 作业票签发时间 ➔ 站班会时间。
-2. **物资平衡闭环**: 现场实体装设总数 ➔ 进场报验批次合格总数。
-3. **闭环报告与 Mermaid 拓扑**: 输出证据链闭环率与断链风险警报。
 """
         }
     ),
@@ -547,63 +424,6 @@ trigger: always_on
 3. **子代理数据强隔离**: 子代理生成的千字正文或长代码一律写入本地文件，回传主会话文本严禁超过 300 汉字。
 """
     ),
-    "zero-compression-mind": RuleConfig(
-        id="zero-compression-mind",
-        title="零压缩全息心智镜像守护宪章 (Zero-Compression Mind Charter)",
-        trigger="always_on",
-        content="""---
-trigger: always_on
-description: 个人全息心智镜像绝对零压缩原则，禁止任何有损上下文截断与心理数据摘要。
----
-# 零压缩全息心智镜像守护宪章 (Zero-Compression Mind Charter)
-
-本工程为个人全息心智镜像系统，心智动力学、言语潜意识与微表情特征完全依赖于真实未经篡改的原始物证。为保障心智镜像的绝对真实与高保真度，智能体必须严格遵循以下零压缩铁律：
-
-## 1. 原生 200W Token 零压缩原始足迹注入 (Lossless Raw Ingestion)
-- **拒绝有损截断与降维摘要**：充分利用 Gemini 3.8 / Pro 200万 Token 超大上下文能力。个人微信聊天记录、群聊互动、生物体征、深夜足迹一律 100% 原始事实载入，严禁进行任何粗暴过滤、有损精简或分段摘要。
-- **原始物证完整性**：微观言语指纹（标点符号、错别字、撤回痕迹、输入停顿间隔、语气助词）是潜意识分析与 LIWC 语言学测谎的关键证据，严禁对原始对话进行“润色”或“精简”。
-
-## 2. 防极速压缩律与深度剖析驻留 (Anti-Compression Dwell)
-- **拒绝草率定论**：坚决抵制大模型追求极速回答的冲动，心理剖析过程必须层层推进，细致展开阿德勒目的论、假自我防御机制与自欺欺人动力学，禁止直接给出几条轻飘飘的建议。
-- **课题分离现实检验**：严格按照阿德勒心理学进行责任边界厘定与现实检验，彻底剥离受害者叙事与自我感动。
-
-## 3. 全息卷宗与心理长文免截断交付 (Lossless Forensic Delivery)
-- **豁免 300 字回传约束**：生成的《FBI BAU 刑侦侧写卷宗》、《阿德勒心理剖析报告》及苏格拉底内省对话允许完整大篇幅输出，免受普通工程中子代理 300 汉字硬性截断约束。
-- **双向无损记录**：每一次与心智镜子的对话交互，均应高保真记录在心智时间线中，永不压缩遗失。
-
-## 4. 本地存储与安全快照 1:1 明文留存 (Lossless Persistence)
-- 所有的心智轨迹和数据流均采用明文/高保真完整 JSON 保存，拒绝任何有损抽样，确保个人历史心智数据任何时刻均可 1:1 完美复原。
-"""
-    ),
-    "grid-audit-protocol": RuleConfig(
-        id="grid-audit-protocol",
-        title="配网基建安规与规建中心倒推核查细则",
-        trigger="always_on",
-        content="""---
-trigger: always_on
-description: 电网配网基建工程施工质量、安规防线与规建中心综合检查倒推核查细则。
----
-# 配网基建安规与规建中心倒推核查细则 (Grid Audit Protocol)
-
-针对配网基建现场施工与资料核查，系统必须严格遵循以下质量合规、证据链与条规溯源铁律：
-
-## 1. 条规溯源与零猜测铁律 (Strict Grounding & Zero-Hallucination Guard)
-- **【核心第一要务】严格依据条规回复，严禁主观猜测与脑补**：
-  任何现场安全、质量合规、隐患整改或扣分判定，必须明确找出并标注具体《规范/文件全称》、《具体章节/条款编号》与《条文原始规定文字》（例如安全带高挂低用必须明确精准溯源至《中国南方电网有限责任公司电力安全工作规程》第 14.2.1 条），做到字字有出处、条条有依据。
-- **【缺什么就直接告知用户，绝不含糊】**：
-  凡在已录入的标准库或用户提供的设计图纸中未找到明确条文支撑或技术阈值的检查项，智能体与系统坚决拒绝主观臆断，必须主动触发“依据缺失警报”，明确告知用户缺少了哪一项具体规程或图纸文件，提醒用户补充上传后再行核验！
-
-## 2. 隐蔽工程实体质量红线
-- **电杆埋深**: 依据《10kV及以下架空配电线路设计技术规程》（DL/T 5220-2021）第 6.0.4 条，10kV 12m 拔梢电杆埋深严格不得小于 1.9m；实测标尺必须垂直立于基坑底部，严禁虚插或泥水漂浮测读。
-- **卡盘安装**: 依据《10kV及以下配电网工程施工及验收规范》（GB 50173-2014）第 4.3.2 条，严格按照设计数量装设（默认双卡盘）；直线杆左右交替，耐张/转角杆必须装设在承拉反向受力侧，必须使用 U 型抱箍牢固紧固。
-- **接地体埋设**: 依据 GB 50173-2014 第 7.0.3 条，扁铁搭接长度必须 ≥ 2 倍扁铁宽度，三面施焊且饱满敲除焊渣；防腐沥青漆必须两道均匀涂刷，严禁漏刷。
-
-## 3. 咨询级全流程倒推证据链穿透法则 (由果溯因)
-- **时间逻辑自洽**: 依据《中国南方电网有限责任公司电力安全工作规程》第 5.2.2 条，施工影像实拍水印时间必须晚于作业票签发许可时间；凡发现水印早于作业票签发时间，一律定性为“未批先干/倒签补票造假”。
-- **旁站监理闭环**: 依据南网 WHS 质控标准 H 点（停工待检），隐蔽工程回填前必须有旁站监理实拍影像与当日签字见证记录。
-- **物资消耗平衡**: 依据规建中心质量红线第 2.4 条，现场组立安装电杆/卡盘数量严禁超过《材料进场合格单》报验批次合格总数。
-"""
-    )
 }
 
 PROJECT_TEMPLATES: Dict[str, ProjectTemplate] = {
@@ -687,24 +507,31 @@ PROJECT_TEMPLATES: Dict[str, ProjectTemplate] = {
         default_mcp=["filesystem"],
         suggested_models={"master": "pro", "subagent": "flash"}
     ),
-    "wechat-soul-mirror": ProjectTemplate(
-        id="wechat-soul-mirror",
-        title="🪞 微信无损心智镜像与自我认知系统 (WeChat Zero-Compression Soul Mirror)",
-        description="专为反重力 2.0 & Gemini 3.8 超长上下文打造。坚持全时序零压缩原则，解析语言潜意识、关系面具、情绪周期与盲区，集成苏格拉底内省对话伙伴与 Generative UI 仪表盘。",
-        category="个人认知与心智",
-        default_skills=["soul-mirror-analyst", "socratic-companion", "clinical-psychologist-mirror", "project-lifecycle"],
-        default_rules=["GEMINI.md", "zero-compression-mind.md", "coding-style.md", "adaptive-model-protocol.md"],
-        default_mcp=["filesystem", "sqlite", "fetch"],
-        suggested_models={"master": "pro", "subagent": "flash"}
-    ),
-    "grid-vision-auditor": ProjectTemplate(
-        id="grid-vision-auditor",
-        title="⚡ 配网基建全流程智能核验与倒推审计系统 (GridVision-Auditor)",
-        description="专为电网配网基建工程打造。以设计图纸、施工方案与作业票等受检资料为源头，多模态智能核验现场实拍照片（基坑深度标尺/卡盘/接地极/导线线径/安全穿戴），执行咨询级时间链与材料平衡倒推审计，自动生成规建中心迎检报告与整改单。",
-        category="电网工程质检",
-        default_skills=["grid-audit-expert", "document-vision-verifier", "backward-traceability-engine", "project-lifecycle"],
-        default_rules=["GEMINI.md", "grid-audit-protocol.md", "coding-style.md", "adaptive-model-protocol.md", "token-guard-protocol.md"],
-        default_mcp=["filesystem", "fetch", "sqlite"],
-        suggested_models={"master": "pro", "subagent": "flash"}
-    ),
 }
+
+
+def _load_plugin_templates() -> None:
+    """从 agy_core.templates 扩展点动态合并外部或私有模板元数据。"""
+    try:
+        eps = entry_points(group="agy_core.templates")
+    except Exception as exc:
+        _registry_logger.debug("读取 templates 扩展点失败: %s", exc)
+        return
+    for ep in eps:
+        try:
+            mod = ep.load()
+        except Exception as exc:
+            _registry_logger.warning("加载模板扩展点 [%s] 失败: %s", ep.name, exc)
+            continue
+        skill_cfgs = getattr(mod, "SKILL_CONFIGS", None)
+        if isinstance(skill_cfgs, dict):
+            AVAILABLE_SKILLS.update(skill_cfgs)
+        rule_cfgs = getattr(mod, "RULE_CONFIGS", None)
+        if isinstance(rule_cfgs, dict):
+            AVAILABLE_RULES.update(rule_cfgs)
+        tpl_cfg = getattr(mod, "TEMPLATE_CONFIG", None)
+        if isinstance(tpl_cfg, ProjectTemplate):
+            PROJECT_TEMPLATES[tpl_cfg.id] = tpl_cfg
+
+
+_load_plugin_templates()

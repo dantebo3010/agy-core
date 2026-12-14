@@ -10,6 +10,7 @@ AGY-OS 每日零 Token 巡检与计划任务底座 (SPEC: Token Patrol)
 
 import argparse
 import base64
+import hashlib
 import importlib.util
 import json
 import logging
@@ -343,6 +344,18 @@ def _append_log(log_path: Path, message: str) -> None:
         logger.warning("写入巡检日志失败 (%s): %s", log_path, exc)
 
 
+def _compute_alert_fingerprint(anomalies: List[Dict[str, Any]]) -> str:
+    """对高危异常列表计算稳定 SHA-1 指纹，用于 72h 跨日去重。"""
+    highs = [a for a in anomalies if a.get("severity") == "high"]
+    if not highs:
+        return ""
+    keys = sorted(
+        f"{a.get('project', '')}|{a.get('rule', a.get('type', ''))}|{a.get('cid', a.get('detail', ''))}"
+        for a in highs
+    )
+    return hashlib.sha1("\n".join(keys).encode("utf-8")).hexdigest()[:16]
+
+
 def submit_alert(summary: Dict[str, Any]) -> Dict[str, Any]:
     """发现高危异常时自动投递 os_feedback 工单至 AGY-OS 飞地总线。"""
     anomalies = summary.get("anomalies") or []
@@ -356,7 +369,7 @@ def submit_alert(summary: Dict[str, Any]) -> Dict[str, Any]:
     detail = f"日报: {report_path} | 高危摘要: {bullets}"[:600]
 
     try:
-        agy_os_root = Path.home() / "Desktop" / "AGY-OS"
+        agy_os_root = Path(os.environ.get("AGY_OS_ROOT", str(Path.home() / "Desktop" / "AGY-OS")))
         if str(agy_os_root) not in sys.path:
             sys.path.insert(0, str(agy_os_root))
         from agy_os.kernel import AGYKernel, SysCall
@@ -461,6 +474,8 @@ def run(
             latest_md.write_text(md_text, encoding="utf-8")
 
             n_high = sum(1 for a in anomalies if a.get("severity") == "high")
+            alert_fp = _compute_alert_fingerprint(anomalies)
+            now_ts = time.time()
             summary = {
                 "status": "ok",
                 "date": today_str,
@@ -468,16 +483,34 @@ def run(
                 "scope_total_tokens": scope_total,
                 "anomalies": anomalies,
                 "high_count": n_high,
+                "alert_fingerprint": alert_fp,
                 "report_md": str(report_md),
                 "report_json": str(report_json),
                 "latest_md": str(latest_md),
             }
+            last_fp = str(marker.get("last_alert_fp") or "")
+            last_ts = float(marker.get("last_alert_ts") or 0.0)
+            new_alert_fp = alert_fp
+            new_alert_ts = last_ts
+
             if n_high > 0 and submit is not None:
-                try:
-                    summary["alert_result"] = submit(summary)
-                except Exception as exc:
-                    summary["alert_error"] = str(exc)
-                    _append_log(log_path, f"submit_callback_error date={today_str} err={exc}")
+                if not force and alert_fp and alert_fp == last_fp and (now_ts - last_ts) < 72 * 3600:
+                    summary["alert_result"] = {
+                        "status": "skipped",
+                        "reason": "dedup_within_72h",
+                        "dedup_key": alert_fp,
+                    }
+                else:
+                    try:
+                        summary["alert_result"] = submit(summary)
+                        new_alert_fp = alert_fp
+                        new_alert_ts = now_ts
+                    except Exception as exc:
+                        summary["alert_error"] = str(exc)
+                        _append_log(log_path, f"submit_callback_error date={today_str} err={exc}")
+            elif n_high == 0:
+                new_alert_fp = ""
+                new_alert_ts = 0.0
 
             _write_marker(
                 marker_path,
@@ -487,6 +520,8 @@ def run(
                     "finished_at": datetime.now().isoformat(timespec="seconds"),
                     "session_count": len(records),
                     "high_count": n_high,
+                    "last_alert_fp": new_alert_fp,
+                    "last_alert_ts": new_alert_ts,
                 },
             )
             _append_log(

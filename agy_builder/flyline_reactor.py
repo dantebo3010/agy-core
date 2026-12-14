@@ -2,7 +2,7 @@
 """
 Flyline Reactor (飞线自动反应堆)
 负责带电自驱动地从飞地总线主动发现、消费滞留信件与死信，
-执行针对业务工程（如《假装财阀二代》）的零侵入配置与规则装配，
+执行针对业务工程的零侵入配置与规则装配（支持通过 agy_core.flyline_handlers 扩展点注入），
 并生成物理 ACK 确认回执与自动归档闭环。
 """
 
@@ -11,6 +11,7 @@ import json
 import time
 import uuid
 import logging
+from importlib.metadata import entry_points
 from pathlib import Path
 from typing import Dict, Any, List, Optional, Union, Callable
 
@@ -34,6 +35,25 @@ class FlylineReactor:
         self.archive_dir = self.organizer.archive_dir
         self.default_target_path = Path(default_target_path).resolve() if default_target_path else None
         self._handlers: Dict[str, Callable[[Dict[str, Any], Path], Any]] = {}
+        self._load_plugin_handlers()
+
+    def _load_plugin_handlers(self) -> None:
+        """从 agy_core.flyline_handlers 扩展点动态加载外部或私有业务处理器。"""
+        try:
+            eps = entry_points(group="agy_core.flyline_handlers")
+        except Exception as exc:
+            logger.debug("读取 flyline_handlers 扩展点失败: %s", exc)
+            return
+        for ep in eps:
+            try:
+                factory = ep.load()
+                mapping = factory() if callable(factory) else factory
+                if isinstance(mapping, dict):
+                    for k, fn in mapping.items():
+                        if callable(fn):
+                            self._handlers.setdefault(str(k), fn)
+            except Exception as exc:
+                logger.warning("加载 flyline_handlers 扩展点 [%s] 失败: %s", ep.name, exc)
 
     def register_handler(self, intent: str, handler: Callable[[Dict[str, Any], Path], Any]) -> None:
         """注册针对特定 Intent 的自定义装配处理器"""
@@ -155,7 +175,7 @@ class FlylineReactor:
         else:
             data = intent_file_or_data
 
-        intent = data.get("intent", "")
+        intent = str(data.get("intent") or data.get("contract") or data.get("channel") or "").strip()
         payload = data.get("payload", {}) if isinstance(data.get("payload"), dict) else {}
         target_path = self._resolve_target(target_project_path, data)
 
@@ -171,126 +191,16 @@ class FlylineReactor:
         details: Dict[str, Any] = {}
 
         try:
-            # 1. 优先调用自定义注册 Handler
+            # 1. 优先调用自定义注册 Handler / 扩展点注入 Handler
             if intent in self._handlers:
                 res = self._handlers[intent](data, target_path)
-                details["custom_handler_result"] = res
-
-            # 2. 财阀一键纯净便携复制铁律 (CHAEBOL_ONE_CLICK_COPY_RULE_APPROVED)
-            elif intent == "CHAEBOL_ONE_CLICK_COPY_RULE_APPROVED":
-                rule_name = payload.get("rule_name", "一键纯净便携复制铁律")
-                rule_content = payload.get("rule_content", "")
-
-                rules_dir = target_path / ".agents" / "rules"
-                rules_dir.mkdir(parents=True, exist_ok=True)
-                rule_file = rules_dir / "03-one-click-copy.md"
-                rule_text = (
-                    f"# {rule_name}\n\n"
-                    f"> 触发机制：always_on\n\n"
-                    f"{rule_content}\n"
-                )
-                rule_file.write_text(rule_text, encoding="utf-8")
-                affected_files.append(rule_file)
-
-                # 同步更新 AGENTS.md
-                agents_md = target_path / "AGENTS.md"
-                if agents_md.exists():
-                    c = agents_md.read_text(encoding="utf-8")
-                    if rule_name not in c:
-                        c += f"\n\n### {rule_name}\n- {rule_content}\n"
-                        agents_md.write_text(c, encoding="utf-8")
-                        affected_files.append(agents_md)
-
-                details["installed_rule"] = str(rule_file)
-
-            # 3. 财阀运行时子代理动态激活与真机派发铁律 (CHAEBOL_SUBAGENT_ACTIVATION_APPROVED)
-            elif intent == "CHAEBOL_SUBAGENT_ACTIVATION_APPROVED":
-                subagent_roles = payload.get("subagent_roles", [
-                    "creative-writer",
-                    "architect",
-                    "researcher",
-                    "gatekeeper",
-                    "doc_writer"
-                ])
-                protocol = payload.get("protocol", "首轮交互必须调用 define_subagent 动态注册专家；撰写正文必须调用 invoke_subagent 派发给 creative-writer！")
-                rule_name = payload.get("rule_name", "运行时子代理动态激活与真机派发铁律")
-
-                # 落地子代理配置
-                subagents_dir = target_path / ".agents" / "subagents"
-                subagents_dir.mkdir(parents=True, exist_ok=True)
-                for role in subagent_roles:
-                    rf = subagents_dir / f"{role}.json"
-                    rf.write_text(json.dumps({
-                        "role": role,
-                        "project_name": target_path.name,
-                        "protocol": protocol,
-                        "status": "active"
-                    }, ensure_ascii=False, indent=2), encoding="utf-8")
-                    affected_files.append(rf)
-
-                # 落地规则文件
-                rules_dir = target_path / ".agents" / "rules"
-                rules_dir.mkdir(parents=True, exist_ok=True)
-                rule_file = rules_dir / "04-subagent-activation.md"
-                rule_text = (
-                    f"# {rule_name}\n\n"
-                    f"> 触发机制：always_on\n\n"
-                    f"{protocol}\n"
-                )
-                rule_file.write_text(rule_text, encoding="utf-8")
-                affected_files.append(rule_file)
-
-                # 注入 GEMINI.md
-                gemini_md = rules_dir / "GEMINI.md"
-                if gemini_md.exists():
-                    g_text = gemini_md.read_text(encoding="utf-8")
-                    if "define_subagent" not in g_text:
-                        g_text += f"\n\n## 0. {rule_name}\n{protocol}\n"
-                        gemini_md.write_text(g_text, encoding="utf-8")
-                        affected_files.append(gemini_md)
-
-                # 注入 AGENTS.md
-                agents_md = target_path / "AGENTS.md"
-                if agents_md.exists():
-                    a_text = agents_md.read_text(encoding="utf-8")
-                    if "define_subagent" not in a_text:
-                        a_text += f"\n\n## 运行时子代理激活规范\n{protocol}\n"
-                        agents_md.write_text(a_text, encoding="utf-8")
-                        affected_files.append(agents_md)
-
-                details["installed_subagents"] = subagent_roles
-
-            # 4. 财阀深度移植包就绪 (CHAEBOL_ROMANCE_DEEP_TRANSPLANT_READY)
-            elif intent == "CHAEBOL_ROMANCE_DEEP_TRANSPLANT_READY":
-                pkg_path_str = data.get("package_path") or payload.get("package_path")
-                if pkg_path_str:
-                    pkg_path = Path(pkg_path_str)
-                    if pkg_path.exists():
-                        pkg_json = json.loads(pkg_path.read_text(encoding="utf-8"))
-                        if isinstance(pkg_json, dict):
-                            # 支持包含 files 字段的封装结构或扁平字典
-                            file_map = pkg_json.get("files") if isinstance(pkg_json.get("files"), dict) else pkg_json
-                            count = 0
-                            for rel_p, content in file_map.items():
-                                if rel_p in ("package_id", "target_app", "target_path", "created_at", "total_files"):
-                                    continue
-                                dest = target_path / rel_p
-                                dest.parent.mkdir(parents=True, exist_ok=True)
-                                if isinstance(content, (dict, list)):
-                                    dest.write_text(json.dumps(content, ensure_ascii=False, indent=2), encoding="utf-8")
-                                else:
-                                    dest.write_text(str(content), encoding="utf-8")
-                                affected_files.append(dest)
-                                count += 1
-
-                        # 清理旧软件工程专家
-                        old_experts = ["core_implementer.json", "quality_security_architect.json", "stakeholder_advocate.json"]
-                        for old in old_experts:
-                            old_f = target_path / ".agents" / "experts" / old
-                            if old_f.exists():
-                                old_f.unlink()
-
-                        details["transplanted_files_count"] = count
+                if isinstance(res, dict) and ("affected_files" in res or "details" in res):
+                    for f in res.get("affected_files") or []:
+                        affected_files.append(Path(f))
+                    if isinstance(res.get("details"), dict):
+                        details.update(res["details"])
+                else:
+                    details["custom_handler_result"] = res
 
             elif intent == "os.feedback.gap":
                 gap_id = payload.get("gap_id") or "GAP_UNKNOWN"
@@ -320,82 +230,27 @@ class FlylineReactor:
                 else:
                     details["gap_skipped_duplicate"] = gap_id
 
-            # 5. 配网交互仿真实验室固化 (GRID_INTERACTIVE_LAB_APPROVED)
-            elif intent == "GRID_INTERACTIVE_LAB_APPROVED":
-                art_dir = target_path / "artifacts"
-                art_dir.mkdir(parents=True, exist_ok=True)
-
-                v1_content = payload.get("v1_html")
-                if v1_content:
-                    v1_file = art_dir / "interactive_grid_lab_v1.html"
-                    v1_file.write_text(v1_content, encoding="utf-8")
-                    affected_files.append(v1_file)
-                    v1_compat = art_dir / "interactive_grid_lab.html"
-                    v1_compat.write_text(v1_content, encoding="utf-8")
-                    affected_files.append(v1_compat)
-
-                v2_content = payload.get("v2_html")
-                if v2_content:
-                    v2_file = art_dir / "interactive_grid_lab_v2.html"
-                    v2_file.write_text(v2_content, encoding="utf-8")
-                    affected_files.append(v2_file)
-
-                engine_content = payload.get("engine_code")
-                if engine_content:
-                    eng_file = target_path / "src" / "interactive_lab_engine.py"
-                    eng_file.parent.mkdir(parents=True, exist_ok=True)
-                    eng_file.write_text(engine_content, encoding="utf-8")
-                    affected_files.append(eng_file)
-
-                app_py = target_path / "src" / "app.py"
-                if app_py.exists():
-                    app_text = app_py.read_text(encoding="utf-8")
-                    old_tabs = 'tab1, tab2, tab3, tab4, tab5 = st.tabs([\n    "🔍 图文智能核验与比对", \n    "⏳ 倒推证据链分析", \n    "📑 综合迎检报告与整改单",\n    "🤖 5岗子代理协同流转",\n    "📚 规程条文库与零猜测管理"\n])'
-                    new_tabs = 'tab1, tab2, tab3, tab4, tab5, tab6 = st.tabs([\n    "🔍 图文智能核验与比对", \n    "⏳ 倒推证据链分析", \n    "📑 综合迎检报告与整改单",\n    "🤖 5岗子代理协同流转",\n    "📚 规程条文库与零猜测管理",\n    "⚡ 动画仿真交互实验室"\n])'
-                    if old_tabs in app_text and "⚡ 动画仿真交互实验室" not in app_text:
-                        app_text = app_text.replace(old_tabs, new_tabs)
-                        tab6_code = payload.get("app_tab6_code", "")
-                        if tab6_code:
-                            app_text = app_text.rstrip() + f"\n\n{tab6_code}\n"
-                        app_py.write_text(app_text, encoding="utf-8")
-                        affected_files.append(app_py)
-
-                test_content = payload.get("test_code")
-                if test_content:
-                    test_file = target_path / "tests" / "test_interactive_lab.py"
-                    test_file.parent.mkdir(parents=True, exist_ok=True)
-                    test_file.write_text(test_content, encoding="utf-8")
-                    affected_files.append(test_file)
-
-                for cleanup in payload.get("clean_files", []):
-                    cf = target_path / cleanup
-                    if cf.exists():
-                        cf.unlink()
-                        logger.info("已清理残留临时文件: %s", cleanup)
-
-                state_md = target_path / "STATE.md"
-                if state_md.exists():
-                    st_text = state_md.read_text(encoding="utf-8")
-                    item = "- [x] 成功固化配网动画物理仿真交互实验室（V1断零卡盘/V2熔断器避雷器直阻双版本，集成至Streamlit第6标签页与核心引擎）"
-                    if item not in st_text and "## 📋 任务推进与交付看板" in st_text:
-                        st_text = st_text.replace(
-                            "## 📋 任务推进与交付看板",
-                            f"## 📋 任务推进与交付看板\n\n{item}"
-                        )
-                        state_md.write_text(st_text, encoding="utf-8")
-                        affected_files.append(state_md)
-
-                details["installed_lab_version"] = "v1+v2"
-
             else:
-                # 通用意图兜底
-                if "files" in payload and isinstance(payload["files"], dict):
+                # 仅显式声明 auto_apply_files=True 的通用意图允许落盘，禁止静默吞噬未知业务意图
+                if payload.get("auto_apply_files") is True and isinstance(payload.get("files"), dict):
                     for rel_p, content in payload["files"].items():
-                        dest = target_path / rel_p
+                        dest = (target_path / rel_p).resolve()
+                        if not dest.is_relative_to(target_path.resolve()):
+                            raise ValueError(f"拒绝越界写入路径: {rel_p}")
                         dest.parent.mkdir(parents=True, exist_ok=True)
-                        dest.write_text(content, encoding="utf-8")
+                        dest.write_text(str(content), encoding="utf-8")
                         affected_files.append(dest)
-                details["note"] = f"通用意图 {intent} 装配完成"
+                    details["note"] = f"通用意图 {intent} 装配完成"
+                else:
+                    return {
+                        "status": "SKIPPED_NO_HANDLER",
+                        "intent": intent,
+                        "target": str(target_path),
+                        "ack_file": None,
+                        "archived_file": None,
+                        "affected_files": [],
+                        "details": {"reason": f"未注册处理器，保留原工件防误伤: {intent}"}
+                    }
 
             # 写入物理 ACK 回执
             details["affected_files"] = [str(f) for f in affected_files]

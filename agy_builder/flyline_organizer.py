@@ -160,7 +160,7 @@ class FlylineOrganizer:
         other_files = []
         all_files = []
 
-        # 扫描总线顶层文件及 intents/ 子目录（排除其他子目录与隐藏文件）
+        # 扫描总线顶层文件、intents/ 及 channels/*/*.json 子目录
         scan_candidates: List[Path] = []
         for item in self.bus_dir.iterdir():
             if not item.is_dir() and not item.name.startswith("."):
@@ -170,6 +170,13 @@ class FlylineOrganizer:
             for item in intents_dir.iterdir():
                 if not item.is_dir() and not item.name.startswith(".") and item.suffix.lower() == ".json":
                     scan_candidates.append(item)
+        channels_dir = self.bus_dir / "channels"
+        if channels_dir.is_dir():
+            for ch_sub in channels_dir.iterdir():
+                if ch_sub.is_dir() and not ch_sub.name.startswith("."):
+                    for item in ch_sub.iterdir():
+                        if not item.is_dir() and not item.name.startswith(".") and item.suffix.lower() == ".json":
+                            scan_candidates.append(item)
 
         for item in sorted(scan_candidates, key=lambda p: p.stat().st_mtime):
             stat = item.stat()
@@ -312,6 +319,62 @@ class FlylineOrganizer:
             "archived_count": len(archived_files),
             "archived_files": archived_files,
             "dry_run": dry_run,
+        }
+
+    def clean_auto_ttl(
+        self,
+        dry_run: bool = False,
+        max_batch: int = 100,
+        include_business: bool = False,
+    ) -> Dict[str, Any]:
+        """按意图类型分级 TTL 自动归档超期工件（含 max_batch 熔断保护）。"""
+        audit = self.audit_bus()
+        month_tag = time.strftime("%Y-%m")
+        archived: List[str] = []
+        skipped_business: List[str] = []
+
+        candidates = list(audit["ack_receipts"]) + list(audit["dead_letters"]) + list(audit["active_intents"])
+        for item in candidates:
+            if len(archived) >= max_batch:
+                break
+            p = Path(item["path"])
+            if not p.exists():
+                continue
+            age = float(item.get("age_hours") or 0.0)
+            intent_str = str(item.get("intent") or "")
+            caller_str = str(item.get("caller") or "")
+            data = item.get("data") if isinstance(item.get("data"), dict) else {}
+
+            if self.is_ack_receipt(p, data):
+                ttl = 24.0
+                subfolder = f"acks/{month_tag}"
+            elif intent_str in ("os.feedback", "telemetry") or caller_str == "token-patrol":
+                ttl = 24.0
+                subfolder = f"dead_letters/{month_tag}"
+            elif caller_str == "gemini_web_advisor" or intent_str == "generic.artifact":
+                ttl = 72.0
+                subfolder = f"dead_letters/{month_tag}"
+            else:
+                ttl = 168.0
+                if not include_business:
+                    if age >= ttl:
+                        skipped_business.append(str(p))
+                    continue
+                subfolder = f"dead_letters/{month_tag}"
+
+            if age >= ttl:
+                if dry_run:
+                    archived.append(str(self.archive_dir / subfolder / p.name))
+                else:
+                    dest = self.archive_file(p, subfolder=subfolder)
+                    archived.append(str(dest))
+
+        return {
+            "archived_count": len(archived),
+            "archived_files": archived,
+            "skipped_business_count": len(skipped_business),
+            "dry_run": dry_run,
+            "max_batch": max_batch,
         }
 
 

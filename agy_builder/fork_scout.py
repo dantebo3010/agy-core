@@ -16,9 +16,16 @@ from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
 logger = logging.getLogger(__name__)
 
 _HARDCODED_USER_PATH_RE = re.compile(
-    r"""(?:[A-Za-z]:[/\\]{1,2}[Uu]sers[/\\]{1,2}|/Users/|/home/)([A-Za-z0-9_.-]+)"""
+    r"""(?:[A-Za-z]:[/\\]{1,2}[Uu]sers[/\\]{1,2}|/Users/|/home/)([A-Za-z0-9_.-]+)"""  # agy-allow-path-pattern
 )
 _SAFE_PLACEHOLDER_USERS = frozenset({"<user>", "<your_user>", "user", "alice", "bob", "runner", "runneradmin"})
+_SECRET_PATTERNS: Tuple[Tuple[str, re.Pattern[str]], ...] = (
+    ("google_api_key", re.compile(r"AIza[0-9A-Za-z\-_]{35}")),  # agy-allow-secret
+    ("github_pat", re.compile(r"ghp_[0-9A-Za-z]{36}")),  # agy-allow-secret
+    ("openai_sk", re.compile(r"sk-[0-9A-Za-z]{20,}")),  # agy-allow-secret
+    ("private_key_header", re.compile(r"-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----")),  # agy-allow-secret
+    ("private_plugins_import", re.compile(r"(?:from|import)\s+private_plugins\b")),  # agy-allow-secret
+)
 
 
 @dataclass
@@ -72,10 +79,10 @@ def extract_python_symbols(source: str) -> Set[str]:
 
 
 def detect_hardcoded_user_paths(text: str) -> List[str]:
-    """扫描文本中的真实硬编码用户目录名，过滤常见占位符与正则模板。"""
+    """扫描文本中的真实硬编码用户目录名，仅豁免显式标注 # agy-allow-path-pattern 的规则行。"""
     found: Set[str] = set()
     for line in text.splitlines():
-        if "re.compile(" in line:
+        if "# agy-allow-path-pattern" in line:
             continue
         for match in _HARDCODED_USER_PATH_RE.finditer(line):
             username = match.group(1)
@@ -84,11 +91,23 @@ def detect_hardcoded_user_paths(text: str) -> List[str]:
     return sorted(found)
 
 
+def detect_secret_leaks(text: str) -> List[str]:
+    """扫描文本中的疑似密钥、私钥头与私有插件包导入。"""
+    hits: Set[str] = set()
+    for line in text.splitlines():
+        if "# agy-allow-secret" in line:
+            continue
+        for label, pat in _SECRET_PATTERNS:
+            if pat.search(line):
+                hits.add(label)
+    return sorted(hits)
+
+
 def scan_portability_leaks(
     files: Sequence[Path],
     forbidden_tokens: Sequence[str] = (),
 ) -> List[Dict[str, Any]]:
-    """扫描指定文件列表中的个人路径硬编码或敏感标识。"""
+    """扫描指定文件列表中的个人路径硬编码、密钥凭据或敏感标识。"""
     leaks: List[Dict[str, Any]] = []
     for file_path in files:
         if not file_path.is_file():
@@ -96,12 +115,14 @@ def scan_portability_leaks(
         text = file_path.read_text(encoding="utf-8", errors="replace")
         users = detect_hardcoded_user_paths(text)
         matched_tokens = [tok for tok in forbidden_tokens if tok and tok in text]
-        if users or matched_tokens:
+        secrets = detect_secret_leaks(text)
+        if users or matched_tokens or secrets:
             leaks.append(
                 {
                     "file": str(file_path),
                     "hardcoded_users": users,
                     "forbidden_tokens": matched_tokens,
+                    "secret_hits": secrets,
                 }
             )
     return leaks

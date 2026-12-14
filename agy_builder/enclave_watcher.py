@@ -85,6 +85,7 @@ class EnclaveWatcher:
         self._pipe_server_active = False
         self._pipe_thread: Optional[threading.Thread] = None
         self._pipe_lock = threading.Lock()
+        self._poll_lock = threading.Lock()
 
     def start_pipe_server(self) -> bool:
         """启动后台 Windows Named Pipe 监听线程"""
@@ -194,14 +195,20 @@ class EnclaveWatcher:
 
         unique_files.sort(key=lambda p: p.stat().st_mtime)
 
+        skip_names = {"handover.json", "intent_handover_latest.json"}
         for f in unique_files:
+            fname_low = f.name.lower()
+            if fname_low in skip_names or fname_low.startswith(("ack_", "crash_")):
+                continue
             try:
                 data = json.loads(f.read_text(encoding="utf-8"))
                 if not isinstance(data, dict):
                     # 跳过 queue.json 等列表型索引文件
                     continue
                 # 兼容新旧契约字段：intent / contract / channel
-                intent_val = data.get("intent") or data.get("contract") or data.get("channel") or "unknown"
+                intent_val = str(data.get("intent") or data.get("contract") or data.get("channel") or "unknown")
+                if intent_val.startswith("ACK_"):
+                    continue
                 caller_val = data.get("caller") or data.get("sender_app") or "anonymous"
                 artifact = EnclaveArtifact(
                     path=f,
@@ -219,6 +226,10 @@ class EnclaveWatcher:
 
     def poll_once(self) -> int:
         """执行单次事件轮询与分发处理，返回成功处理并归档的事件数量"""
+        with self._poll_lock:
+            return self._poll_once_locked()
+
+    def _poll_once_locked(self) -> int:
         artifacts = self.scan_unconsumed()
         handled_count = 0
 
