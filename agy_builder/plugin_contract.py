@@ -34,6 +34,27 @@ def validate_template_plugin(mod: Any) -> List[str]:
     api_ver = getattr(mod, "CONTRACT_VERSION", CONTRACT_VERSION)
     if api_ver != CONTRACT_VERSION:
         errors.append(f"incompatible CONTRACT_VERSION: {api_ver} != {CONTRACT_VERSION}")
+    for dict_attr in ("SKILL_CONFIGS", "RULE_CONFIGS"):
+        val = getattr(mod, dict_attr, None)
+        if val is not None and not isinstance(val, dict):
+            errors.append(f"{dict_attr} must be dict")
+    for fn_attr in ("get_extra_rule_files", "apply_upgrade_rules"):
+        val = getattr(mod, fn_attr, None)
+        if val is not None and not callable(val):
+            errors.append(f"{fn_attr} must be callable")
+    return errors
+
+
+def validate_cli_plugin(mod: Any) -> List[str]:
+    """校验 CLI 插件模块是否满足 agy_core.plugins 契约。"""
+    errors: List[str] = []
+    if not callable(getattr(mod, "register_subparsers", None)):
+        errors.append("missing callable register_subparsers")
+    if not callable(getattr(mod, "dispatch", None)):
+        errors.append("missing callable dispatch")
+    api_ver = getattr(mod, "CONTRACT_VERSION", CONTRACT_VERSION)
+    if api_ver != CONTRACT_VERSION:
+        errors.append(f"incompatible CONTRACT_VERSION: {api_ver} != {CONTRACT_VERSION}")
     return errors
 
 
@@ -48,6 +69,12 @@ def doctor_plugins() -> Dict[str, Any]:
                 loaded = ep.load()
                 if group == "agy_core.templates":
                     errs = validate_template_plugin(loaded)
+                    if errs:
+                        item["ok"] = False
+                        item["errors"] = errs
+                        report["ok"] = False
+                elif group == "agy_core.plugins":
+                    errs = validate_cli_plugin(loaded)
                     if errs:
                         item["ok"] = False
                         item["errors"] = errs

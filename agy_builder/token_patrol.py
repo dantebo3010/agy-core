@@ -350,7 +350,7 @@ def _compute_alert_fingerprint(anomalies: List[Dict[str, Any]]) -> str:
     if not highs:
         return ""
     keys = sorted(
-        f"{a.get('project', '')}|{a.get('rule', a.get('type', ''))}|{a.get('cid', a.get('detail', ''))}"
+        f"{a.get('project') or ''}|{a.get('kind') or a.get('rule') or a.get('type') or ''}|{a.get('cid') or a.get('detail') or ''}"
         for a in highs
     )
     return hashlib.sha1("\n".join(keys).encode("utf-8")).hexdigest()[:16]
@@ -368,20 +368,43 @@ def submit_alert(summary: Dict[str, Any]) -> Dict[str, Any]:
     bullets = "; ".join(f"{a.get('project')}:{a.get('detail')}" for a in highs[:4])
     detail = f"日报: {report_path} | 高危摘要: {bullets}"[:600]
 
+    title = f"[Token日巡检] {date_str} 发现 {len(highs)} 项高危"
     try:
         agy_os_root = Path(os.environ.get("AGY_OS_ROOT", str(Path.home() / "Desktop" / "AGY-OS")))
         if str(agy_os_root) not in sys.path:
             sys.path.insert(0, str(agy_os_root))
-        from agy_os.kernel import AGYKernel, SysCall
+        try:
+            from agy_os.bus import AGYBus
 
-        kernel = AGYKernel(root_dir=agy_os_root)
-        return kernel.syscall(
-            SysCall.SUBMIT_FEEDBACK,
-            app_name="token-patrol",
-            title=f"[Token日巡检] {date_str} 发现 {len(highs)} 项高危",
-            detail=detail,
-            feedback_type="bug_report",
-        )
+            bus = AGYBus()
+            intent_id = bus.emit_intent(
+                sender_app="token-patrol",
+                target_app="项目构建器",
+                channel="telemetry",
+                contract="os.feedback",
+                payload={
+                    "title": title,
+                    "detail": detail,
+                    "feedback_type": "bug_report",
+                    "date": date_str,
+                    "high_count": len(highs),
+                    "report_md": report_path,
+                },
+                priority="normal",
+            )
+            return {"status": "published", "intent_id": intent_id, "channel": "telemetry"}
+        except Exception as bus_exc:
+            logger.debug("AGYBus telemetry 直投不可用，回退 SysCall.SUBMIT_FEEDBACK: %s", bus_exc)
+            from agy_os.kernel import AGYKernel, SysCall
+
+            kernel = AGYKernel(root_dir=agy_os_root)
+            return kernel.syscall(
+                SysCall.SUBMIT_FEEDBACK,
+                app_name="token-patrol",
+                title=title,
+                detail=detail,
+                feedback_type="bug_report",
+            )
     except Exception as e:
         _append_log(PATROL_HOME / "patrol.log", f"submit_alert_error: {e}")
         return {"status": "error", "message": str(e)}
@@ -409,6 +432,8 @@ def run(
     today: Optional[Any] = None,
     tg: Any = None,
     submit: Optional[Callable[[Dict[str, Any]], Any]] = submit_alert,
+    auto_cleanup_bus: Optional[bool] = None,
+    bus_dir: Optional[Path] = None,
 ) -> Dict[str, Any]:
     """执行每日一次幂等巡检，返回包含 status 的结构化结果。"""
     today_dt = _parse_date(today)
@@ -524,6 +549,20 @@ def run(
                     "last_alert_ts": new_alert_ts,
                 },
             )
+            do_cleanup = (tg is None) if auto_cleanup_bus is None else bool(auto_cleanup_bus)
+            if do_cleanup:
+                try:
+                    from agy_builder.flyline_organizer import FlylineOrganizer
+
+                    cleanup_res = FlylineOrganizer(bus_dir=bus_dir).clean_auto_ttl(dry_run=False)
+                    summary["bus_cleanup"] = cleanup_res
+                    _append_log(
+                        log_path,
+                        f"bus_cleanup date={today_str} archived={cleanup_res.get('archived_count', 0)}",
+                    )
+                except Exception as exc:
+                    summary["bus_cleanup_error"] = str(exc)
+                    _append_log(log_path, f"bus_cleanup_error date={today_str} err={exc}")
             _append_log(
                 log_path,
                 f"status=ok date={today_str} sessions={len(records)} anomalies={len(anomalies)} high={n_high}",

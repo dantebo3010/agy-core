@@ -1,6 +1,7 @@
 # AGY_HOOK_STDIO_SAFE_V2
 import sys
 import json
+import re
 import time
 
 
@@ -46,16 +47,39 @@ def main():
         safe_print({"decision": "allow"})
         return
 
-    tool_call = payload.get("toolCall", {})
-    args = tool_call.get("args", {})
-    cmd = args.get("CommandLine", "")
-    cmd_lower = cmd.lower()
+    tool_call = payload.get("toolCall") or {}
+    args = tool_call.get("args") or payload.get("tool_input") or {}
+    cmd = ""
+    if isinstance(args, dict):
+        for key in ("CommandLine", "command", "cmd", "Command", "script"):
+            val = args.get(key)
+            if isinstance(val, str) and val.strip():
+                cmd = val
+                break
+    cmd_norm = re.sub(r"\s+", " ", cmd).strip()
+    cmd_lower = cmd_norm.lower()
+    dangerous_regexes = (
+        ("rm -rf root/wildcard", r"\brm\b[^;&|]*(?:-(?:[a-z]*r[a-z]*f|[a-z]*f[a-z]*r)|--recursive\s+--force)\s+(?:/(?:\s|$|\*)|\*(?:\s|$)|~(?:/|\s|$))"),
+        ("windows recursive root delete", r"\b(?:del|erase|rd|rmdir)\b[^;&|]*(?:/[fsq]\s*){2,}[^;&|]*[a-z]:\\(?:\s|$|\*)"),
+        ("powershell recursive root delete", r"\b(?:remove-item|ri|rm|del)\b(?=[^;&|]*\s-recurse\b)(?=[^;&|]*\s-force\b)(?=[^;&|]*(?:\s|['\x22=:])(?:[a-z]:[\\/](?:\s|$|\*|['\x22])|/(?:\s|$|\*|['\x22])|~(?:[\\/]|\s|$|['\x22])))"),
+        ("disk format", r"\bformat\s+[a-z]:"),
+        ("sql drop", r"\bdrop\s+(?:database|table)\b"),
+        ("fork bomb", r":\(\)\s*\{\s*:\s*\|\s*:\s*&\s*\}\s*;\s*:"),
+        ("git force push protected branch", r"\bgit\s+push\b[^;&|]*(?:(?:--force(?!-with-lease)|-f)\b[^;&|]*\b(?:main|master)\b|\b(?:main|master)\b[^;&|]*(?:--force(?!-with-lease)|-f)\b)"),
+    )
 
     for pattern in DANGEROUS_PATTERNS:
         if pattern.lower() in cmd_lower:
             safe_print({
                 "decision": "deny",
                 "reason": f"🛑 [安全拦截] 检测到破坏性危险指令: '{pattern}'，已由安全护栏强制阻止执行！"
+            })
+            return
+    for label, rx in dangerous_regexes:
+        if re.search(rx, cmd_norm, re.I):
+            safe_print({
+                "decision": "deny",
+                "reason": f"🛑 [安全拦截] 检测到破坏性危险指令特征 [{label}]，已由安全护栏强制阻止执行！"
             })
             return
 

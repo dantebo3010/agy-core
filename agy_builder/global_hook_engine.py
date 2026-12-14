@@ -1129,7 +1129,7 @@ def handle_post_invocation(
                     if all_soft_warned:
                         _merge_and_save_budget_warn_state(
                             state_file,
-                            checkpoint_sig,
+                            str(saved.get("checkpoint_sig") or "no_file"),
                             warned_levels=warned_levels,
                             warned_flags=warned_flags,
                             updates={

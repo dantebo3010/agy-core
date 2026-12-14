@@ -433,6 +433,11 @@ def scan_stagnant_intents(
     intents_dir = target_bus / "intents"
     if intents_dir.is_dir():
         scan_dirs.append(intents_dir)
+    channels_dir = target_bus / "channels"
+    if channels_dir.is_dir():
+        for ch_sub in sorted(channels_dir.iterdir()):
+            if ch_sub.is_dir() and not ch_sub.name.startswith("."):
+                scan_dirs.append(ch_sub)
 
     now = time.time()
     stagnant: List[Dict[str, Any]] = []

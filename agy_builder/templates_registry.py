@@ -2,6 +2,7 @@
 Antigravity 2.0 & Gemini Project Builder - Templates & Skills Registry
 """
 import logging
+import threading
 from importlib.metadata import entry_points
 from typing import Dict, List
 from .models import ProjectTemplate, SkillConfig, MCPServerConfig, RuleConfig, SubagentConfig
@@ -510,12 +511,16 @@ PROJECT_TEMPLATES: Dict[str, ProjectTemplate] = {
 }
 
 
+_PLUGIN_TEMPLATES_LOADED = False
+_PLUGIN_LOAD_LOCK = threading.Lock()
+
+
 def _load_plugin_templates() -> None:
     """从 agy_core.templates 扩展点动态合并外部或私有模板元数据。"""
     try:
         eps = entry_points(group="agy_core.templates")
     except Exception as exc:
-        _registry_logger.debug("读取 templates 扩展点失败: %s", exc)
+        _registry_logger.warning("读取 templates 扩展点失败: %s", exc)
         return
     for ep in eps:
         try:
@@ -525,13 +530,87 @@ def _load_plugin_templates() -> None:
             continue
         skill_cfgs = getattr(mod, "SKILL_CONFIGS", None)
         if isinstance(skill_cfgs, dict):
-            AVAILABLE_SKILLS.update(skill_cfgs)
+            dict.update(AVAILABLE_SKILLS, skill_cfgs)
         rule_cfgs = getattr(mod, "RULE_CONFIGS", None)
         if isinstance(rule_cfgs, dict):
-            AVAILABLE_RULES.update(rule_cfgs)
+            dict.update(AVAILABLE_RULES, rule_cfgs)
         tpl_cfg = getattr(mod, "TEMPLATE_CONFIG", None)
         if isinstance(tpl_cfg, ProjectTemplate):
-            PROJECT_TEMPLATES[tpl_cfg.id] = tpl_cfg
+            dict.__setitem__(PROJECT_TEMPLATES, tpl_cfg.id, tpl_cfg)
 
 
-_load_plugin_templates()
+def _ensure_plugin_templates_loaded() -> None:
+    global _PLUGIN_TEMPLATES_LOADED
+    if _PLUGIN_TEMPLATES_LOADED:
+        return
+    with _PLUGIN_LOAD_LOCK:
+        if _PLUGIN_TEMPLATES_LOADED:
+            return
+        _PLUGIN_TEMPLATES_LOADED = True
+        _load_plugin_templates()
+
+
+class _LazyPluginDict(dict):
+    """按需触发外部模板插件装载的 dict 代理，避免模块 import 阶段冷启动加载重型私有模板。"""
+
+    def __getitem__(self, key):
+        if not super().__contains__(key):
+            _ensure_plugin_templates_loaded()
+        return super().__getitem__(key)
+
+    def get(self, key, default=None):
+        if not super().__contains__(key):
+            _ensure_plugin_templates_loaded()
+        return super().get(key, default)
+
+    def __contains__(self, key):
+        if super().__contains__(key):
+            return True
+        _ensure_plugin_templates_loaded()
+        return super().__contains__(key)
+
+    def __iter__(self):
+        _ensure_plugin_templates_loaded()
+        return super().__iter__()
+
+    def __len__(self):
+        _ensure_plugin_templates_loaded()
+        return super().__len__()
+
+    def keys(self):
+        _ensure_plugin_templates_loaded()
+        return super().keys()
+
+    def values(self):
+        _ensure_plugin_templates_loaded()
+        return super().values()
+
+    def items(self):
+        _ensure_plugin_templates_loaded()
+        return super().items()
+
+    def copy(self):
+        _ensure_plugin_templates_loaded()
+        return super().copy()
+
+    def __repr__(self):
+        _ensure_plugin_templates_loaded()
+        return super().__repr__()
+
+    def __eq__(self, other):
+        _ensure_plugin_templates_loaded()
+        return super().__eq__(other)
+
+    def pop(self, *args):
+        _ensure_plugin_templates_loaded()
+        return super().pop(*args)
+
+    def setdefault(self, key, default=None):
+        if not super().__contains__(key):
+            _ensure_plugin_templates_loaded()
+        return super().setdefault(key, default)
+
+
+AVAILABLE_SKILLS = _LazyPluginDict(AVAILABLE_SKILLS)
+AVAILABLE_RULES = _LazyPluginDict(AVAILABLE_RULES)
+PROJECT_TEMPLATES = _LazyPluginDict(PROJECT_TEMPLATES)

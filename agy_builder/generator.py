@@ -8,6 +8,7 @@ import json
 import logging
 import os
 import re
+import threading
 from pathlib import Path
 from typing import Dict, Any, List, Optional
 from .models import ProjectBuildConfig, ProjectTemplate
@@ -24,15 +25,48 @@ from .embedded_manager import (
 logger = logging.getLogger(__name__)
 
 
+_TEMPLATE_PLUGIN_CACHE: Dict[str, Optional[Any]] = {}
+_TEMPLATE_PLUGIN_EP_INDEX: Optional[Dict[str, Any]] = None
+_TEMPLATE_PLUGIN_LOCK = threading.Lock()
+
+
+def clear_template_plugin_cache() -> None:
+    """清空模板插件缓存（供热重载或单测隔离使用）。"""
+    global _TEMPLATE_PLUGIN_EP_INDEX
+    with _TEMPLATE_PLUGIN_LOCK:
+        _TEMPLATE_PLUGIN_CACHE.clear()
+        _TEMPLATE_PLUGIN_EP_INDEX = None
+
+
 def _load_template_plugin(template_id: str) -> Optional[Any]:
-    """按 template_id 从 entry_points('agy_core.templates') 动态加载模板插件。"""
+    """按 template_id 从 entry_points('agy_core.templates') 动态加载并缓存模板插件。"""
+    global _TEMPLATE_PLUGIN_EP_INDEX
+    if not template_id:
+        return None
+    with _TEMPLATE_PLUGIN_LOCK:
+        if template_id in _TEMPLATE_PLUGIN_CACHE:
+            return _TEMPLATE_PLUGIN_CACHE[template_id]
+        if _TEMPLATE_PLUGIN_EP_INDEX is None:
+            try:
+                _TEMPLATE_PLUGIN_EP_INDEX = {
+                    ep.name: ep for ep in entry_points(group="agy_core.templates")
+                }
+            except Exception as exc:
+                logger.warning("读取模板插件 entry_points 失败 [%s]: %s", template_id, exc)
+                return None
+        ep = _TEMPLATE_PLUGIN_EP_INDEX.get(template_id)
+    if ep is None:
+        with _TEMPLATE_PLUGIN_LOCK:
+            _TEMPLATE_PLUGIN_CACHE[template_id] = None
+        return None
     try:
-        for ep in entry_points(group="agy_core.templates"):
-            if ep.name == template_id:
-                return ep.load()
+        mod = ep.load()
     except Exception as exc:
-        logger.debug("加载模板插件 entry_point 失败 [%s]: %s", template_id, exc)
-    return None
+        logger.warning("加载模板插件 [%s] 失败: %s", template_id, exc)
+        return None
+    with _TEMPLATE_PLUGIN_LOCK:
+        _TEMPLATE_PLUGIN_CACHE[template_id] = mod
+    return mod
 
 
 class AntigravityProjectGenerator:
