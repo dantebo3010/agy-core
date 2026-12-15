@@ -72,6 +72,34 @@ class AntiHypocrisyLinter:
                         "message": f"在第 {node.lineno} 行发现静默异常吞噬 (except {except_name}: pass)，严禁掩盖物理错误！",
                         "severity": "HIGH"
                     })
+            elif isinstance(node, (ast.With, ast.AsyncWith)):
+                if node.lineno in noqa_lines:
+                    continue
+                for item in node.items:
+                    call = item.context_expr
+                    if not isinstance(call, ast.Call):
+                        continue
+                    fn = call.func
+                    is_lock = (isinstance(fn, ast.Name) and fn.id == "file_lock") or (
+                        isinstance(fn, ast.Attribute) and fn.attr == "file_lock"
+                    )
+                    if not is_lock:
+                        continue
+                    var_name = item.optional_vars.id if isinstance(item.optional_vars, ast.Name) else None
+                    checked = bool(var_name) and any(
+                        isinstance(sub, ast.Name) and sub.id == var_name and isinstance(sub.ctx, ast.Load)
+                        for stmt in node.body for sub in ast.walk(stmt)
+                    )
+                    if not checked:
+                        reason = "未绑定 as <var>" if not var_name else f"绑定 {var_name} 但块内未校验"
+                        violations.append({
+                            "filename": filename,
+                            "line_number": node.lineno,
+                            "violation_type": "UNCHECKED_FILE_LOCK",
+                            "except_type": "file_lock",
+                            "message": f"在第 {node.lineno} 行发现未校验的 file_lock ({reason})，超时可能无锁裸奔！",
+                            "severity": "HIGH"
+                        })
 
         return violations
 

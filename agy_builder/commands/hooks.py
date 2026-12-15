@@ -24,6 +24,10 @@ def register_subparsers(subparsers):
     subparsers.add_parser("sync-fleet-rules", help="Sync flow rules across desktop fleet workspaces")
     subparsers.add_parser("hook-release", help="Compile, test, and atomically release agy_builder to runtime/releases")
     subparsers.add_parser("hook-rollback", help="Atomically rollback runtime/releases/current.txt to previous version")
+    p_ship = subparsers.add_parser("ship", help="Fail-Fast release pipeline: audit-code -> quick verify -> hook-release")
+    p_ship.add_argument("--path", default="agy_builder", help="Audit directory (default: agy_builder)")
+    p_ship.add_argument("--verify-mode", default="quick", choices=["quick", "adaptive", "full"], help="Verify gate mode")
+    p_ship.add_argument("--dry-run", action="store_true", help="Run gates only without hook-release")
 
 
 def dispatch(action, args, gk, argv=None, parser=None):
@@ -169,7 +173,12 @@ def dispatch(action, args, gk, argv=None, parser=None):
             ts = f"{ts}_{now.strftime('%f')}"
         tmp_dir = releases_dir / f".tmp_{ts}"
         final_dir = releases_dir / ts
-        with file_lock(releases_dir / ".release.lock", timeout=10.0):
+        with file_lock(releases_dir / ".release.lock", timeout=10.0) as acquired:
+            if not acquired:
+                print("❌ 获取发布锁超时 (.release.lock)")
+                if argv is not None:
+                    return 1
+                sys.exit(1)
             if tmp_dir.exists():
                 shutil.rmtree(tmp_dir)
             shutil.copytree(pkg_dir, tmp_dir / "agy_builder", ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
@@ -210,7 +219,12 @@ def dispatch(action, args, gk, argv=None, parser=None):
             sys.exit(1)
         from ..atomic_fs import atomic_write_text
         from ..file_lock import file_lock
-        with file_lock(releases_dir / ".release.lock", timeout=10.0):
+        with file_lock(releases_dir / ".release.lock", timeout=10.0) as acquired:
+            if not acquired:
+                print("❌ 获取回滚锁超时 (.release.lock)")
+                if argv is not None:
+                    return 1
+                sys.exit(1)
             current_ver = cur_file.read_text(encoding="utf-8").strip() if cur_file.exists() else ""
             versions = sorted(
                 [d.name for d in releases_dir.iterdir() if d.is_dir() and not d.name.startswith(".") and (d / "agy_builder").is_dir()]
@@ -227,6 +241,31 @@ def dispatch(action, args, gk, argv=None, parser=None):
         if argv is not None:
             return 0
         sys.exit(0)
+    elif action == "ship":
+        root_dir = Path(__file__).resolve().parent.parent.parent
+        stages = [
+            ("audit-code", ["audit-code", "--path", args.path]),
+            ("verify", ["verify", "--mode", args.verify_mode, "--fast"]),
+        ]
+        if not getattr(args, "dry_run", False):
+            stages.append(("hook-release", ["hook-release"]))
+        for label, sub_argv in stages:
+            print(f"🚦 [ship] Stage: {label} ...")
+            rc = _run_ship_stage(sub_argv, root_dir)
+            if rc != 0:
+                print(f"🛑 [ship] Fail-Fast 中止于阶段 [{label}] (exit={rc})")
+                if argv is not None:
+                    return rc
+                sys.exit(rc)
+        print("🚀 [ship] 全链路发布闭环通过！")
+        if argv is not None:
+            return 0
+        sys.exit(0)
     else:
         return None
     return 0
+
+
+def _run_ship_stage(sub_argv, cwd: Path) -> int:
+    res = subprocess.run([sys.executable, "-m", "agy_builder.gatekeeper", *sub_argv], cwd=str(cwd))
+    return res.returncode

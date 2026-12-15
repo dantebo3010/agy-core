@@ -515,6 +515,8 @@ def audit_fleet_alignment(fleet_dir: Optional[Union[str, Path]] = None) -> Dict[
     apps: List[Dict[str, Any]] = []
 
     if target_dir.exists() and target_dir.is_dir():
+        from .embedded_manager import audit_project_drift
+
         for child in sorted(target_dir.iterdir()):
             if not child.is_dir() or child.name.startswith("."):
                 continue
@@ -522,13 +524,16 @@ def audit_fleet_alignment(fleet_dir: Optional[Union[str, Path]] = None) -> Dict[
                 continue
             if not (child / ".agents").is_dir():
                 continue
-            apps.append(_inspect_single_app_alignment(child))
+            app_info = _inspect_single_app_alignment(child)
+            app_info["template_drift"] = audit_project_drift(child)
+            apps.append(app_info)
 
     aligned_apps = sum(1 for a in apps if a["status"] == "aligned")
     drift_apps = len(apps) - aligned_apps
     business_leak_apps = sum(1 for a in apps if a["business_leaks"])
     legacy_skill_apps = sum(1 for a in apps if a["legacy_generic_skills"])
     venv_broken_apps = sum(1 for a in apps if a["has_venv"] and not a["venv_has_agy_pth"])
+    template_drift_apps = sum(1 for a in apps if a.get("template_drift", {}).get("drift_count", 0) > 0)
 
     return {
         "timestamp": time.strftime("%Y-%m-%d %H:%M:%S"),
@@ -540,6 +545,7 @@ def audit_fleet_alignment(fleet_dir: Optional[Union[str, Path]] = None) -> Dict[
             "business_leak_apps": business_leak_apps,
             "legacy_skill_apps": legacy_skill_apps,
             "venv_broken_apps": venv_broken_apps,
+            "template_drift_apps": template_drift_apps,
         },
         "apps": apps,
     }

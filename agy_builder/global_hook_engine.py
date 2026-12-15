@@ -1656,6 +1656,13 @@ def handle_smart_pre_invocation(payload: Dict[str, Any]) -> Dict[str, Any]:
                         steps.append({"systemMessage": {"systemMessage": f"💬 [上轮答复接力] {tail}"}})
         except Exception as mem_err:
             logger.debug("PreInvocation 记忆路由异常: %s", mem_err)
+        try:
+            from .embedded_manager import check_manage_py_drift_fast
+            drift_notice = check_manage_py_drift_fast(Path(ws_paths[0]).resolve())
+            if drift_notice:
+                steps.append({"systemMessage": {"systemMessage": drift_notice}})
+        except Exception as drift_err:
+            logger.debug("PreInvocation 模板漂移探针异常: %s", drift_err)
 
     return {"injectSteps": steps} if steps else {}
 
@@ -1697,6 +1704,102 @@ def is_protected_hook_runtime_path(raw_path: str) -> bool:
         if cand.endswith("/.gemini/config/hooks.json") or cand.endswith("/.gemini/config/hooks/agy_hook_shim.py"):
             return True
     return False
+
+
+_MOTHERSHIP_DIR_NAMES = ("项目构建器", "agy-core", "AGY-OS")
+_CONTROLLED_SUBSTRATE_CLI_RE = re.compile(
+    r"^(?:python(?:3)?\s+-m\s+agy_builder\.gatekeeper|agy-gatekeeper)\s+"
+    r"(?:hook-release|hook-install|hook-status|sync-template|sync-blank-template)\b"
+)
+_CONTROLLED_BRIDGE_CLI_RE = re.compile(
+    r"^python(?:3)?\s+[\"']?[^\s\"']*(?:desktop[/\\]agy-os[/\\]main\.py|\.gemini[/\\]config[/\\]skills[/\\]agy-os[/\\]scripts[/\\]agy_bridge\.py)[\"']?\s+"
+    r"(?:emit|dashboard|spawn|feedback|sentinel)\b",
+    re.IGNORECASE,
+)
+_SUBSTRATE_CMD_MUTATION_TOKENS = (
+    ">", "tee ", "sed -i", "mv ", "cp ", "rm ", "del ",
+    "set-content", "out-file", "add-content", "move-item", "copy-item", "remove-item",
+    ".write_text(", ".write_bytes(", "shutil.",
+)
+
+
+def _get_mothership_roots() -> List[Path]:
+    desktop = Path.home() / "Desktop"
+    raw_roots: List[Path] = [desktop / name for name in _MOTHERSHIP_DIR_NAMES]
+    extra = os.environ.get("AGY_MOTHERSHIP_DIRS", "")
+    for seg in extra.split(os.pathsep):
+        if seg.strip():
+            raw_roots.append(Path(seg.strip()).expanduser())
+    roots: List[Path] = []
+    for r in raw_roots:
+        roots.append(r)
+        try:
+            res = r.resolve()
+            if res != r:
+                roots.append(res)
+        except OSError as exc:
+            logger.debug("归一化母港路径失败 [%s]: %s", r, exc)
+    return roots
+
+
+def _get_protected_substrate_roots() -> List[Path]:
+    roots = _get_mothership_roots()
+    cfg = Path.home() / ".gemini" / "config"
+    roots.append(cfg)
+    try:
+        res = cfg.resolve()
+        if res != cfg:
+            roots.append(res)
+    except OSError as exc:
+        logger.debug("归一化全局配置路径失败 [%s]: %s", cfg, exc)
+    return roots
+
+
+def _path_is_under(target: Path, root: Path) -> bool:
+    t = os.path.normpath(str(target)).replace("\\", "/").lower().rstrip("/")
+    r = os.path.normpath(str(root)).replace("\\", "/").lower().rstrip("/")
+    return t == r or t.startswith(r + "/")
+
+
+def is_mothership_workspace(payload: Dict[str, Any]) -> bool:
+    raw_ws = (
+        payload.get("workspacePath")
+        or payload.get("workspace_path")
+        or payload.get("workspaceRoot")
+        or payload.get("cwd")
+        or os.environ.get("AGY_WORKSPACE_DIR")
+    )
+    candidates: List[Path] = []
+    try:
+        base = Path(str(raw_ws)).expanduser() if raw_ws else Path.cwd()
+        candidates.append(base)
+        candidates.append(base.resolve())
+    except OSError:
+        return False
+    roots = _get_mothership_roots()
+    return any(_path_is_under(c, r) for c in candidates for r in roots)
+
+
+def is_protected_substrate_path(raw_path: str) -> bool:
+    if not raw_path or not isinstance(raw_path, str) or not raw_path.strip():
+        return False
+    candidates: List[Path] = []
+    try:
+        p = Path(raw_path.strip()).expanduser()
+        abs_p = p if p.is_absolute() else (Path.cwd() / p)
+        candidates.append(abs_p)
+        candidates.append(abs_p.resolve())
+    except OSError:
+        return False
+    roots = _get_protected_substrate_roots()
+    return any(_path_is_under(c, r) for c in candidates for r in roots)
+
+
+def _is_controlled_substrate_cli(cmd: str) -> bool:
+    s = cmd.strip()
+    if any(op in s for op in (";", "&&", "||", "|", ">", "`")) or "$(" in s:
+        return False
+    return bool(_CONTROLLED_SUBSTRATE_CLI_RE.match(s) or _CONTROLLED_BRIDGE_CLI_RE.match(s))
 
 
 _DANGEROUS_VARIANT_RES = (
@@ -1778,6 +1881,31 @@ def handle_pre_tool_use(payload: Dict[str, Any], brain_dir: Optional[Path] = Non
                     "`python -m agy_builder.gatekeeper hook-install`（先验活体门禁）受控发布。"
                 ),
             }
+
+    # 1.6 底座写权硬隔离：非母港工作区（含子代理）严禁越权改写 agy-core / AGY-OS / 项目构建器 / ~/.gemini/config
+    if not is_mothership_workspace(payload):
+        if name in ("edit_file", "write_file", "write_to_file", "replace_file_content", "multi_replace_file_content"):
+            for p_key in ("Path", "TargetFile", "AbsolutePath", "file_path", "path"):
+                p_val = args.get(p_key)
+                if isinstance(p_val, str) and is_protected_substrate_path(p_val):
+                    return {
+                        "decision": "deny",
+                        "reason": (
+                            f"🛑 【AGY-OS 写权硬隔离】当前非母港工作区，严禁越权修改系统底座路径 ({p_val})！\n"
+                            "请切回母港（项目构建器/agy-core/AGY-OS）开发或通过 AGY-Bus 投递工单。"
+                        ),
+                    }
+        if name == "run_command" and cmd and not _is_pure_readonly_git_search(cmd) and not _is_controlled_substrate_cli(cmd):
+            cmd_posix = cmd.replace("\\", "/").lower()
+            substrate_hints = ("desktop/agy-core", "desktop/agy-os", "desktop/项目构建器", ".gemini/config")
+            if any(h in cmd_posix for h in substrate_hints) and any(tok in cmd_lower for tok in _SUBSTRATE_CMD_MUTATION_TOKENS):
+                return {
+                    "decision": "deny",
+                    "reason": (
+                        "🛑 【AGY-OS 写权硬隔离】非母港工作区严禁通过命令修改系统底座或 ~/.gemini/config！\n"
+                        "请切回母港或使用受控 CLI / AGY-Bus 桥接脚本。"
+                    ),
+                }
 
     # 2. 子代理沙箱环境豁免
     if is_subagent_environment():

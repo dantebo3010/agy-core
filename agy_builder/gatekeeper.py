@@ -213,7 +213,9 @@ class AGYGatekeeper:
             formatted_focus = f"`{clean_focus}`"
 
         lock_path = state_file.with_name(".state_compact.lock")
-        with file_lock(lock_path, blocking=True, timeout=3.0, stale_seconds=15.0):
+        with file_lock(lock_path, blocking=True, timeout=3.0, stale_seconds=15.0) as acquired:
+            if not acquired:
+                raise TimeoutError(f"获取 STATE 写锁超时: {lock_path}")
             raw_content = state_file.read_bytes().decode("utf-8", errors="replace")
             lines = raw_content.splitlines(keepends=True)
             header_idx = -1

@@ -61,6 +61,10 @@ def register_subparsers(subparsers):
     p_stemp.add_argument("--dry-run", action="store_true", help="Simulate sync and report impact without applying")
     p_stemp.add_argument("--no-smoke", action="store_true", help="Skip post-sync smoke test verification")
     p_stemp.add_argument("--json", action="store_true", help="Output JSON result")
+    p_sblank = subparsers.add_parser("sync-blank-template", help="Atomically sync embedded_manager derived files into blank template workspace")
+    p_sblank.add_argument("--template", default=None, help="Custom blank template directory (default: auto-locate 反重力标准空白工程模板)")
+    p_sblank.add_argument("--dry-run", action="store_true", help="Preview drifted files without writing to disk")
+    p_sblank.add_argument("--json", action="store_true", help="Output JSON result")
     p_bloat = subparsers.add_parser("bloat-check", help="Check startup bloat: always_on rules bytes, STATE.md lines, root entries")
     p_bloat.add_argument("target", nargs="?", default=None, help="Project path (default: current workspace)")
     p_bloat.add_argument("--fleet", action="store_true", help="Scan all projects under Desktop")
@@ -239,6 +243,7 @@ def dispatch(action, args, gk, argv=None, parser=None):
         from ..fleet_patrol import audit_fleet_alignment
         f_dir = Path(args.fleet_dir).resolve() if getattr(args, "fleet_dir", None) else None
         report = audit_fleet_alignment(fleet_dir=f_dir)
+        tpl_drift_apps = report.get("summary", {}).get("template_drift_apps", 0)
         if getattr(args, "json", False):
             from ..fast_json import dumps
             out_s = dumps(report)
@@ -252,17 +257,22 @@ def dispatch(action, args, gk, argv=None, parser=None):
             print(
                 f"业务应用: {s['total_apps']} 款 | 🟢 对齐: {s['aligned_apps']} | "
                 f"🟡 漂移: {s['drift_apps']} (业务穿透: {s['business_leak_apps']}, "
-                f"旧技能副本: {s['legacy_skill_apps']}, venv断链: {s['venv_broken_apps']})"
+                f"旧技能副本: {s['legacy_skill_apps']}, venv断链: {s['venv_broken_apps']}, "
+                f"模板漂移: {s.get('template_drift_apps', 0)})"
             )
             print("-" * 72)
             for app in report["apps"]:
                 badge = "🟢" if app["status"] == "aligned" else "🟡"
                 priv_n = len(app["private_skills"])
                 leg_n = len(app["legacy_generic_skills"])
+                td = app.get("template_drift", {})
+                td_mode = td.get("manage_mode", "unknown")
+                td_cnt = td.get("drift_count", 0)
                 print(
                     f"{badge} {app['app_name']} | py={app['py_files_count']} | "
                     f"agy门面={len(app['agy_facade_files'])} | 业务穿透={len(app['business_leaks'])} | "
-                    f"私有技能={priv_n} | 旧通用副本={leg_n} | GEMINI={app['gemini_rule_lines']}L"
+                    f"私有技能={priv_n} | 旧通用副本={leg_n} | GEMINI={app['gemini_rule_lines']}L | "
+                    f"manage={td_mode} (模板漂移={td_cnt})"
                 )
                 if app["drift_reasons"]:
                     print(f"   ↳ 漂移项: {', '.join(app['drift_reasons'])}")
@@ -270,6 +280,11 @@ def dispatch(action, args, gk, argv=None, parser=None):
                         print(f"     · 穿透文件: {', '.join(app['business_leaks'])}")
                     if app["legacy_generic_skills"]:
                         print(f"     · 旧技能副本: {', '.join(app['legacy_generic_skills'])}")
+                if td_cnt > 0:
+                    print(f"   ↳ 模板漂移文件: {', '.join(td.get('drifted', []))}")
+            if tpl_drift_apps > 0:
+                print("-" * 72)
+                print("💡 一键同步漂移模板: python -m agy_builder.gatekeeper sync-template --fleet --dry-run")
             print("=" * 72)
         if argv is not None:
             return 0
@@ -408,6 +423,28 @@ def dispatch(action, args, gk, argv=None, parser=None):
                 if res.get("error"):
                     print(f"❌ 失败原因: {res.get('error')}")
             print("=" * 65)
+        exit_code = 0 if res.get("success") else 1
+        if argv is not None:
+            return exit_code
+        sys.exit(exit_code)
+    elif action == "sync-blank-template":
+        from ..embedded_manager import sync_blank_template
+        res = sync_blank_template(template_dir=args.template, dry_run=args.dry_run)
+        if args.json:
+            from ..fast_json import dumps
+            print(dumps(res))
+        else:
+            mode_tag = "DRY-RUN" if args.dry_run else "APPLY"
+            if not res.get("success"):
+                print(f"❌ [sync-blank-template:{mode_tag}] {res.get('error')}")
+            else:
+                updated = res.get("updated", [])
+                unchanged = res.get("unchanged", [])
+                print(f"🔄 [sync-blank-template:{mode_tag}] 目标母版: {res.get('template_dir')}")
+                print(f"   总计 {res.get('total', 0)} 项 | 需更新/已更新 {len(updated)} 项 | 已对齐 {len(unchanged)} 项")
+                for rel in updated:
+                    verb = "待同步" if args.dry_run else "已同步"
+                    print(f"   • [{verb}] {rel}")
         exit_code = 0 if res.get("success") else 1
         if argv is not None:
             return exit_code

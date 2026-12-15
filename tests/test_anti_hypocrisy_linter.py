@@ -55,5 +55,43 @@ def good_function():
         violations = linter.scan_code_string(good_code, filename="good_sample.py")
         self.assertEqual(len(violations), 0, "合规记录日志的异常处理严禁误判违规")
 
+    def test_04_detect_unchecked_file_lock_without_as(self):
+        """测试抓取未绑定 as <var> 的裸 file_lock"""
+        bad_code = """
+def bad_lock(p):
+    with file_lock(p):
+        pass
+"""
+        linter = AntiHypocrisyLinter()
+        violations = linter.scan_code_string(bad_code, filename="bad_lock_1.py")
+        self.assertEqual(len(violations), 1)
+        self.assertEqual(violations[0]["violation_type"], "UNCHECKED_FILE_LOCK")
+
+    def test_05_detect_unchecked_file_lock_unused_var(self):
+        """测试抓取绑定了 as ok 但块内未校验的 file_lock"""
+        bad_code = """
+def bad_lock(p):
+    with file_lock(p) as ok:
+        pass
+"""
+        linter = AntiHypocrisyLinter()
+        violations = linter.scan_code_string(bad_code, filename="bad_lock_2.py")
+        self.assertEqual(len(violations), 1)
+        self.assertEqual(violations[0]["violation_type"], "UNCHECKED_FILE_LOCK")
+
+    def test_06_allow_checked_file_lock_and_noqa(self):
+        """测试允许已校验的 file_lock 以及带 # noqa 豁免的调用"""
+        good_code = """
+def good_lock(p):
+    with file_lock(p) as ok:
+        if not ok:
+            return
+    with file_lock(p):  # noqa
+        pass
+"""
+        linter = AntiHypocrisyLinter()
+        violations = linter.scan_code_string(good_code, filename="good_lock.py")
+        self.assertEqual(len(violations), 0)
+
 if __name__ == "__main__":
     unittest.main()
