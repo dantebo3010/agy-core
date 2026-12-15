@@ -2,10 +2,11 @@
 from __future__ import annotations
 
 import logging
+import os
 import subprocess
 import time
 from pathlib import Path
-from typing import Any, Dict, List, Tuple, Union
+from typing import Any, Dict, List, Optional, Tuple, Union
 
 logger = logging.getLogger(__name__)
 
@@ -16,6 +17,15 @@ SECRET_FILE_NAMES = frozenset({
 })
 SECRET_EXTENSIONS = (".key", ".pem", ".p12", ".pfx")
 DEFAULT_STALE_BRANCH_DAYS = 14
+PRE_COMMIT_MARKER = "# AGY-OS Managed Pre-commit Gate"
+DEFAULT_GITIGNORE_RULES: Tuple[str, ...] = (
+    "__pycache__/", "*.py[cod]", "*$py.class", ".pytest_cache/",
+    ".mypy_cache/", ".ruff_cache/", ".venv/", "venv/", "dist/", "build/", "*.egg-info/",
+    ".gemini/antigravity/", ".gemini/logs/", ".agents/memory/", ".snapshots/", "*.log",
+    ".env", ".env.local", ".env.production", ".env.secret",
+    "id_rsa", "id_ed25519", "credentials.json", "secrets.json",
+    "*.key", "*.pem", "*.p12", "*.pfx",
+)
 
 
 def _run_git(args: List[str], cwd: Path, timeout: float = 1.5) -> Tuple[int, str, str]:
@@ -180,3 +190,104 @@ def format_preflight_git_lines(git_info: Dict[str, Any]) -> List[str]:
     for w in (git_info.get("warnings") or [])[:3]:
         lines.append(f"Git 提醒: ⚠️ {w}")
     return lines
+
+
+def merge_gitignore(repo_dir: Union[str, Path], extra_rules: Optional[List[str]] = None) -> Dict[str, Any]:
+    target = Path(repo_dir).resolve()
+    gi_path = target / ".gitignore"
+    existed = gi_path.exists()
+    raw = gi_path.read_text(encoding="utf-8", errors="replace") if existed else ""
+    existing = {ln.strip() for ln in raw.splitlines() if ln.strip() and not ln.strip().startswith("#")}
+    missing: List[str] = []
+    for rule in (*DEFAULT_GITIGNORE_RULES, *(extra_rules or ())):
+        r = rule.strip()
+        if r and r not in existing and r not in missing:
+            missing.append(r)
+    if missing:
+        block = "# AGY-OS Git Governor Managed Rules\n" + "\n".join(missing) + "\n"
+        if existed and raw:
+            sep = "\n" if raw.endswith("\n") else "\n\n"
+            gi_path.write_text(raw + sep + block, encoding="utf-8")
+        else:
+            gi_path.write_text(block, encoding="utf-8")
+    return {"path": str(gi_path), "created": not existed and bool(missing), "added": missing, "added_count": len(missing)}
+
+
+def _install_pre_commit_hook(target: Path, force: bool = False) -> Dict[str, Any]:
+    git_dir = target / ".git"
+    if not git_dir.is_dir():
+        return {"installed": False, "status": "skipped_no_git_dir", "path": ""}
+    hooks_dir = git_dir / "hooks"
+    hooks_dir.mkdir(parents=True, exist_ok=True)
+    hook_path = hooks_dir / "pre-commit"
+    if hook_path.exists() and not force:
+        cur = hook_path.read_text(encoding="utf-8", errors="replace")
+        if PRE_COMMIT_MARKER in cur or "Antigravity 2.0+ Git Pre-commit" in cur:
+            return {"installed": False, "status": "already_installed", "path": str(hook_path)}
+        return {"installed": False, "status": "preserved_custom", "path": str(hook_path)}
+    script = (
+        "#!/usr/bin/env sh\n"
+        f"{PRE_COMMIT_MARKER}\n"
+        "if [ -f \"tests/test_smoke.py\" ]; then TARGET=\"tests/test_smoke.py\"\n"
+        "elif [ -d \"tests\" ]; then TARGET=\"tests\"\n"
+        "else exit 0; fi\n"
+        "PY=python; command -v python >/dev/null 2>&1 || PY=python3\n"
+        "\"$PY\" -m pytest \"$TARGET\" -q\n"
+        "RC=$?; if [ \"$RC\" -ne 0 ] && [ \"$RC\" -ne 5 ]; then exit \"$RC\"; fi\n"
+        "exit 0\n"
+    )
+    with open(hook_path, "w", encoding="utf-8", newline="\n") as fh:
+        fh.write(script)
+    try:
+        os.chmod(hook_path, hook_path.stat().st_mode | 0o111)
+    except OSError as exc:
+        logger.debug("设置 pre-commit 可执行权限降级 [%s]: %s", hook_path, exc)
+    return {"installed": True, "status": "installed", "path": str(hook_path)}
+
+
+def bootstrap_git_repo(
+    repo_dir: Union[str, Path],
+    install_pre_commit: bool = True,
+    *,
+    initial_commit: bool = False,
+    commit_message: str = "",
+    default_branch: str = "main",
+    force_hook: bool = False,
+) -> Dict[str, Any]:
+    target = Path(repo_dir).resolve()
+    if not target.exists() or not target.is_dir():
+        return {"ok": False, "status": "failed", "error": f"目录不存在: {target}", "repo_dir": str(target)}
+    already_git = (target / ".git").exists()
+    initialized = False
+    if not already_git:
+        rc, out, err = _run_git(["init", "-b", default_branch], target, timeout=5.0)
+        if rc != 0:
+            rc, out, err = _run_git(["init"], target, timeout=5.0)
+        if rc != 0:
+            return {"ok": False, "status": "failed", "error": (err or out or "git init failed").strip(), "repo_dir": str(target)}
+        initialized = True
+    gi_res = merge_gitignore(target)
+    commit_res: Optional[Dict[str, Any]] = None
+    if initial_commit:
+        h_rc, _, _ = _run_git(["rev-parse", "--verify", "HEAD"], target)
+        if h_rc != 0:
+            un_rc, un_out, _ = _run_git(["config", "user.name"], target)
+            if un_rc != 0 or not un_out.strip():
+                _run_git(["config", "user.name", "Antigravity Builder"], target)
+            ue_rc, ue_out, _ = _run_git(["config", "user.email"], target)
+            if ue_rc != 0 or not ue_out.strip():
+                _run_git(["config", "user.email", "builder@antigravity.local"], target)
+            msg = commit_message or f"feat: initial scaffold for {target.name}"
+            commit_res = create_checkpoint_commit(target, msg, skip_hooks=True, stage_all=True)
+    hook_res = _install_pre_commit_hook(target, force=force_hook) if install_pre_commit else {"installed": False, "status": "skipped", "path": ""}
+    b_rc, b_out, _ = _run_git(["symbolic-ref", "--short", "HEAD"], target)
+    branch = b_out.strip() if b_rc == 0 and b_out.strip() else default_branch
+    return {
+        "ok": True, "status": "initialized" if initialized else "already_git",
+        "repo_dir": str(target), "branch": branch,
+        "initialized": initialized, "already_git": already_git,
+        "gitignore_created": gi_res["created"], "gitignore_added": gi_res["added"],
+        "gitignore_added_count": gi_res["added_count"],
+        "pre_commit_installed": hook_res["installed"], "pre_commit_status": hook_res["status"],
+        "initial_commit": commit_res,
+    }

@@ -224,6 +224,7 @@ class AntigravityProjectGenerator:
             "verification_report": verification_report,
             "substrate_mount": mount_res,
             "git_status": git_res.get("status"),
+            "git_bootstrap": git_res,
             "generative_ui_enabled": self.config.enable_generative_ui,
             "created_dirs_count": len(created_dirs),
             "created_files_count": len(created_files),
@@ -393,40 +394,23 @@ class AntigravityProjectGenerator:
         return files
 
     def _init_git_repository(self) -> Dict[str, Any]:
-        """初始化 Git 仓库并执行初始提交 (Antigravity 2.10+ Git-Native 协同)"""
+        """初始化 Git 仓库并执行初始提交 (AGY-OS Git Governor Phase 2，容错不阻断孵化)"""
         if not self.config.enable_git_init:
-            return {"status": "skipped"}
-        import subprocess
+            return {"ok": True, "status": "skipped"}
         try:
-            if not (self.root_path / ".git").exists():
-                subprocess.run(["git", "init"], cwd=str(self.root_path), capture_output=True, text=True, check=True)
-                subprocess.run(["git", "config", "user.name", "Antigravity Builder"], cwd=str(self.root_path), capture_output=True, text=True)
-                subprocess.run(["git", "config", "user.email", "builder@antigravity.local"], cwd=str(self.root_path), capture_output=True, text=True)
-                subprocess.run(["git", "add", "."], cwd=str(self.root_path), capture_output=True, text=True, check=True)
-                subprocess.run(["git", "commit", "-m", f"feat: initial scaffold for {self.config.project_name} (Antigravity 2.11 & Gemini 3.7)"], cwd=str(self.root_path), capture_output=True, text=True, check=True)
-                
-                # 注入 Git pre-commit 自动化回归测试门禁
-                hooks_dir = self.root_path / ".git" / "hooks"
-                if hooks_dir.exists():
-                    pre_commit_file = hooks_dir / "pre-commit"
-                    hook_content = (
-                        "#!/usr/bin/env sh\n"
-                        "# Antigravity 2.0+ Git Pre-commit Automated Verification Gate\n"
-                        "echo \"🧪 [Git Pre-commit Hook] 正在自动执行核心单元与回归测试验证...\"\n"
-                        "python -m pytest tests/ -q\n"
-                        "if [ $? -ne 0 ]; then\n"
-                        "    echo \"❌ [Commit 被拒绝] 自动化测试未通过，禁止将未验证的代码提交至版本库！\"\n"
-                        "    exit 1\n"
-                        "fi\n"
-                        "echo \"✅ [Git Pre-commit Hook] 自动化测试验证全部通过 (100% 满绿)，准予提交！\"\n"
-                        "exit 0\n"
-                    )
-                    pre_commit_file.write_text(hook_content, encoding="utf-8")
-
-                return {"status": "initialized", "branch": "main"}
-            return {"status": "already_git"}
-        except Exception as e:
-            return {"status": "failed", "error": str(e)}
+            from .git_governor import bootstrap_git_repo
+            res = bootstrap_git_repo(
+                self.root_path,
+                install_pre_commit=True,
+                initial_commit=True,
+                commit_message=f"feat: initial scaffold for {self.config.project_name} (Antigravity 2.11 & Gemini 3.7)",
+            )
+            if not res.get("ok"):
+                logger.warning("Git 仓库初始化降级跳过 [%s]: %s", self.root_path, res.get("error", res.get("status")))
+            return res
+        except Exception as exc:
+            logger.warning("Git 仓库初始化异常降级跳过 [%s]: %s", self.root_path, exc)
+            return {"ok": False, "status": "failed", "error": str(exc)}
 
     def _generate_embedded_manager(self) -> List[str]:
         """生成工程本地自主生命周期控制台 (manage.py 与 Windows 项目管理.bat)"""

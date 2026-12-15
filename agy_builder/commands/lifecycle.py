@@ -143,6 +143,15 @@ def register_subparsers(subparsers):
     p_m_sync.add_argument("--preference", action="append", default=[], help="User preference (repeatable)")
     p_m_sync.add_argument("--resolve", action="append", default=[], help="Resolve active constraint/pitfall keywords")
     p_m_sync.add_argument("--json", action="store_true", help="Output JSON result")
+    p_ginit = subparsers.add_parser("git-init", help="Idempotently bootstrap Git repo (.gitignore + lightweight pre-commit hook)")
+    p_ginit.add_argument("target", nargs="?", default=".", help="Target project path or name (default: .)")
+    p_ginit.add_argument("--no-pre-commit", action="store_true", help="Skip installing lightweight pre-commit hook")
+    p_ginit.add_argument("--initial-commit", action="store_true", help="Create initial commit if repo has no HEAD commit yet")
+    p_ginit.add_argument("--json", action="store_true", help="Output JSON result")
+    p_gstat = subparsers.add_parser("git-status", help="Inspect lightweight Git repository health")
+    p_gstat.add_argument("target", nargs="?", default=".", help="Target project path or name (default: .)")
+    p_gstat.add_argument("--stale-days", type=int, default=14, help="Stale branch threshold in days (default: 14)")
+    p_gstat.add_argument("--json", action="store_true", help="Output JSON result")
 
 
 def dispatch(action, args, gk, argv=None, parser=None):
@@ -849,6 +858,49 @@ def dispatch(action, args, gk, argv=None, parser=None):
                 print(dumps({"synced": True, "cid": slot.get("cid"), "updated_at": slot.get("updated_at")}))
             else:
                 print(f"✅ 已同步跨会话结构化记忆: cid={str(slot.get('cid', ''))[:8]}")
+        if argv is not None:
+            return 0
+        sys.exit(0)
+    elif action == "git-init":
+        from ..git_governor import bootstrap_git_repo
+        target_dir = gk._resolve_target_dir(getattr(args, "target", "."))
+        res = bootstrap_git_repo(
+            target_dir,
+            install_pre_commit=not getattr(args, "no_pre_commit", False),
+            initial_commit=getattr(args, "initial_commit", False),
+        )
+        if getattr(args, "json", False):
+            from ..fast_json import dumps
+            print(dumps(res))
+        else:
+            print("=" * 65)
+            print(f"🛠️ AGY-OS Git 仓库幂等初始化: 《{target_dir.name}》")
+            print("=" * 65)
+            if res.get("ok"):
+                print(f"状态: {res.get('status')} | 分支: [{res.get('branch')}]")
+                print(f".gitignore 增量合入: +{res.get('gitignore_added_count', 0)} 条规则")
+                print(f"pre-commit 门禁: {res.get('pre_commit_status')}")
+            else:
+                print(f"❌ 初始化失败: {res.get('error', 'unknown error')}")
+            print("=" * 65)
+        ec = 0 if res.get("ok") else 1
+        if argv is not None:
+            return ec
+        sys.exit(ec)
+    elif action == "git-status":
+        from ..git_governor import inspect_git_health, format_preflight_git_lines
+        target_dir = gk._resolve_target_dir(getattr(args, "target", "."))
+        res = inspect_git_health(target_dir, stale_days=getattr(args, "stale_days", 14))
+        if getattr(args, "json", False):
+            from ..fast_json import dumps
+            print(dumps(res))
+        else:
+            print("=" * 65)
+            print(f"🩺 AGY-OS Git 治理健康探查: 《{target_dir.name}》 [{res.get('health')}]")
+            print("=" * 65)
+            for line in format_preflight_git_lines(res):
+                print(line)
+            print("=" * 65)
         if argv is not None:
             return 0
         sys.exit(0)
