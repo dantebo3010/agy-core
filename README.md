@@ -6,11 +6,13 @@
 **给 AI 编程助手装上一套看得见、拦得住的“物理级安全带”。**
 
 [![AGY Core CI](https://github.com/mistriver-lab/agy-core/actions/workflows/ci.yml/badge.svg)](https://github.com/mistriver-lab/agy-core/actions/workflows/ci.yml)
+![Release](https://img.shields.io/badge/release-v0.4.0-blue.svg)
 ![Python 3.9+](https://img.shields.io/badge/python-3.9%2B-blue.svg)
+![Tests](https://img.shields.io/badge/tests-665%20passed-brightgreen.svg)
 ![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)
 ![Zero Dependencies](https://img.shields.io/badge/dependencies-0%20(stdlib%20only)-brightgreen.svg)
 
-[中文说明](#中文说明) · [English](#english)
+[中文说明](#中文说明) · [English](#english) · [变更日志 (Changelog)](CHANGELOG.md) · [架构规范 (Specs)](docs/specs/README.md) · [安全策略 (Security)](SECURITY.md)
 
 <br/>
 
@@ -132,19 +134,60 @@ agy-gatekeeper fork-inspect main fork_remote/main   # 看懂别人 Fork 分支�
 
 ---
 
-### ✨ What's New in v0.3.0（核心能力更新）
+### ✨ What's New in v0.4.0（核心能力更新）
 
-- **依赖反转与 `entry_points` 插件注入**：底座通过标准 `importlib.metadata.entry_points` 解耦私有扩展，支持外部包零侵入注册 CLI 子命令（`agy_core.plugins`）与工程模板（`agy_core.templates`）。
-- **四档上下文预算矩阵与 Hook 并发加固**：[context_budget.py](agy_builder/context_budget.py) 新增 `200k`/`1m` 窗口 × `heavy_coding`/`general_qa` 四档动态黄红线与中英分密度 Token 估算；[global_hook_engine.py](agy_builder/global_hook_engine.py) 增加跨进程文件锁合并去重状态（`_merge_and_save_budget_warn_state`）、缓存超时冷重启与长窗切模预警。
-- **三档记忆路由与决策 TTL 淘汰**：[session_memory.py](agy_builder/session_memory.py) 支持按交互特征自动分流 `tail_only` / `structured_hot` / `deep_cold_recall`（关键词直查 SQLite 冷库），并对历史决策执行版本 TTL 淘汰（`DECISION_MAX_AGE_REVISIONS=50`、`MAX_ACTIVE_DECISIONS=8`，支持 `pinned=True` 永久豁免）。
-- **双槽位外脑分流提醒**：结合 [harness_router.py](agy_builder/harness_router.py) 首轮高读低写识别（`web_offload`）与 `PostInvocation` 中途探索膨胀检测，在不中断主线的前提下温和提醒将跨文件排查卸载至只读外脑。
-- **自身防护与 `.pth` 路径动态解析**：[fleet_patrol.py](agy_builder/fleet_patrol.py) 与 [upgrader.py](agy_builder/upgrader.py) 默认排除 `agy-core` 自身；[snapshot_manager.py](agy_builder/snapshot_manager.py) 自动按当前运行态包路径向工程 `.venv` 写入 ASCII-Safe `agy_substrate.pth`。
+- **子项目极薄壳委托 (`runtime_manage.py`) 与模板漂移守卫**：新增 [runtime_manage.py](agy_builder/runtime_manage.py) 支持业务工程使用极薄壳 `manage.py` 动态委托至底座单一真理源；[embedded_manager.py](agy_builder/embedded_manager.py) 新增 `sync_blank_template()` 与 `audit_project_drift()`，保障派生模板零漂移。
+- **底座写权硬隔离 (`global_hook_engine.py`)**：`PreToolUse` 新增四象限写隔离保护（`is_protected_substrate_path` / `is_mothership_workspace`），防止业务子工程会话越权篡改底座源码与全局配置。
+- **三阶段一键发布 (`gatekeeper ship`)**：串联 `audit-code` → `verify --mode quick --fast` → `hook-release` Fail-Fast 发布流水线（支持 `--dry-run` 预演）。
+- **舰队模板漂移统一巡检 (`fleet-audit`)**：将 `template_drift` 与 `summary.template_drift_apps` 统一纳入 `audit_fleet_alignment()` 与 CLI 输出，新增 `sync-blank-template` 子命令。
+- **历史版本**：`v0.3.0`（`entry_points` 插件反转、四档上下文预算矩阵、三档记忆路由与 TTL 淘汰）及更早变更详见 [CHANGELOG.md](CHANGELOG.md)。
+
+---
+
+### 🏛️ 分层架构与插件拓扑
+
+```mermaid
+flowchart TB
+    subgraph Apps["业务子工程（零代码入侵 / 可选极薄壳 manage.py）"]
+        A1["App A (Python / Web)"]
+        A2["App B (Data / AI)"]
+    end
+
+    subgraph Core["agy-core（MIT 公版单一真理源 · 零三方依赖）"]
+        G["Gatekeeper CLI & 门禁<br/>setup / audit-code / verify / ship / fleet-audit"]
+        H["5-Stage Fail-Open Hooks<br/>写权硬隔离 · Token 熔断 · 防死循环"]
+        R["Runtime 基础设施<br/>file_lock · atomic_fs · snapshots · memory"]
+    end
+
+    subgraph Plugins["外部私有/社区扩展（PEP 621 entry_points 动态注入）"]
+        P1["agy_core.plugins<br/>自定义 CLI 子命令"]
+        P2["agy_core.templates<br/>垂直领域工程模板"]
+    end
+
+    A1 & A2 -->|thin-stub / CLI| Core
+    Plugins -->|importlib.metadata| Core
+```
+
+---
+
+### ⌨️ 常用 CLI 命令速查
+
+| 命令 | 作用 | 典型场景 |
+| :--- | :--- | :--- |
+| `agy-gatekeeper setup --dir .` | 一键初始化护栏、基线快照与首轮体检 | 新项目或存量项目首次接入 |
+| `agy-gatekeeper audit-code` | AST 静态扫描静默异常吞噬 (`except: pass`) | 提交前防 AI 偷偷吞报错 |
+| `agy-gatekeeper verify --if-changed` | 按变更影响面真机跑回归测试 | 改码后验收，拒绝口头假满绿 |
+| `agy-gatekeeper ship [--dry-run]` | 串联 `audit-code → verify → hook-release` | 底座改动后一键安全发布 |
+| `agy-gatekeeper hook-release / hook-rollback` | 原子发布或 1 秒回退全局 Hook 运行态 | 升级/回滚客户端 Hook 护栏 |
+| `agy-gatekeeper fleet-audit --json` | 只读巡检多工程对齐度、venv 与模板漂移 | 同时维护多个 AI 工程时体检 |
+| `agy-gatekeeper fork-inspect main <branch>` | AST 符号级 Fork 差异报告 + 硬编码路径排查 | 安全吸收社区 Fork 魔改 |
+| `agy-gatekeeper memory search <关键词>` | 检索跨会话决策与踩坑冷库 | 新开窗口快速找回历史上下文 |
 
 ---
 
 ### 6 大核心精髓（打开源码看门道）
 
-仓库里包含 **130+ 套跨平台自动化测试**，全部精髓浓缩在下面 6 块能力里：
+仓库里包含 **665 项跨平台自动化测试**，全部精髓浓缩在下面 6 块能力里：
 
 #### 1. 5 阶段 Fail-Open 生命周期钩子（不怕改坏弄崩客户端）
 ```mermaid
@@ -187,7 +230,10 @@ agy-core/
 ├── agy_builder/          # 全部核心引擎（Hook、门禁、锁、快照、ForkScout、向导）
 ├── scripts/              # Git Hooks 与独立守护/审计脚本
 ├── .agents/              # 精简规则、子代理配置与默认 hooks.json
-├── tests/                # 130+ 套跨平台自动化单测（Ubuntu + Windows CI 全绿）
+├── tests/                # 665 项跨平台自动化单测（Ubuntu + Windows CI 全绿）
+├── docs/specs/           # 架构设计与安全护栏技术规范集
+├── CHANGELOG.md          # 版本演进与里程碑变更日志
+├── SECURITY.md           # 安全模型与漏洞反馈策略
 ├── pyproject.toml        # PEP 621 标准打包配置
 ├── CONTRIBUTING.md       # 贡献与模块化扩展指南
 └── LICENSE               # MIT License
@@ -221,6 +267,17 @@ agy-core/
   - 想排查为什么被拦或看垫片异常日志：直接查看 `~/.gemini/antigravity/logs/hook_failures.log`；
   - 本地临时提交草稿代码想跳过 Git 钩子：`git commit -m "WIP" --no-verify`（记得提 PR 前修复）。
 - **参与共建**：欢迎直接提 Issue 吐槽或发 PR，或者贴出你的 Fork 分支！所有 PR 都会在 GitHub Actions 双平台自动验货。
+
+---
+
+### ❓ 常见问题与边界（FAQ & Non-Goals）
+
+- **只支持 Antigravity 客户端吗？Cursor / Claude Code / 普通 Python 项目能用吗？**
+  CLI 体检（`setup` / `audit-code` / `verify` / `fork-inspect`）、原子快照与 Git 钩子**不绑定任何 IDE**，任意 Python 3.9+ 工程开箱即用；5 阶段 Lifecycle Hooks 遵循标准 `stdin/stdout` JSON 协议，原生适配 Antigravity 2.0+ 及其他兼容 stdio JSON 钩子的客户端。
+- **会联网上传代码或收集遥测数据吗？**
+  **绝不。** AGY Core 100% 本地运行、零三方依赖、零外网遥测请求。安全策略详见 [SECURITY.md](SECURITY.md)。
+- **如果不想用了，怎么彻底卸载？**
+  执行 `pip uninstall agy-core` 即可；若曾安装全局 Hook，还原 `~/.gemini/antigravity/hooks.json.bak` 即可秒级恢复原状。
 
 ---
 
@@ -288,13 +345,26 @@ Global Hooks     : skipped
    - **Before**: Manually reading 1,000-line diffs and accidentally importing someone else's local paths.
    - **After**: `fork-inspect` prints exact AST symbol additions (`+BaseRule.fast_guard`) and warns on any hardcoded user paths.
 
-### What's New in v0.3.0
+### What's New in v0.4.0
 
-- **Entry-Point Plugin Injection (`agy_core.plugins` / `agy_core.templates`)**: Register external Gatekeeper CLI commands (`register_subparsers` / `dispatch`) and custom project templates cleanly via standard `importlib.metadata.entry_points`.
-- **4-Profile Context Budget Matrix & Locked Hook State**: Adaptive `200k`/`1m` × `heavy_coding`/`general_qa` thresholds with language-aware token estimation ([context_budget.py](agy_builder/context_budget.py)), cross-process locked state merging (`_merge_and_save_budget_warn_state`), idle cache-expiry alerts, and mid-session model-switch warnings.
-- **3-Tier Memory Routing & Decision TTL Eviction**: Automatic routing across `tail_only`, `structured_hot`, and `deep_cold_recall` ([session_memory.py](agy_builder/session_memory.py)) plus revision-based decision TTL eviction (`DECISION_MAX_AGE_REVISIONS=50`, `MAX_ACTIVE_DECISIONS=8`, `pinned=True` exempt).
-- **Dual-Slot Web-Offload Advisories**: First-turn (`web_offload` in [harness_router.py](agy_builder/harness_router.py)) and mid-session read-heavy offload hints without blocking execution.
-- **Core Self-Exclusion & Dynamic `.pth` Injection**: Excludes `agy-core` from fleet patrol/upgrade mutations and dynamically writes ASCII-safe `agy_substrate.pth` paths into project virtual environments.
+- **Thin-Stub Runtime Delegate (`runtime_manage.py`) & Template Drift Guard**: Allows child workspaces to delegate `manage.py` dynamically to `agy-core` as a single source of truth; adds `sync_blank_template()` and `audit_project_drift()` to prevent derived-file drift.
+- **Substrate Write Isolation (`global_hook_engine.py`)**: Enforces 4-quadrant `PreToolUse` write boundaries so business workspaces cannot accidentally mutate core substrate repos or global config paths.
+- **3-Stage Release Pipeline (`gatekeeper ship`)**: Chains `audit-code` → `verify --mode quick --fast` → `hook-release` with fail-fast stops and `--dry-run` preview.
+- **Unified Fleet Drift Auditing (`fleet-audit`)**: Consolidates `template_drift` and `summary.template_drift_apps` across both Python API and CLI outputs, plus `sync-blank-template`.
+- **Full History**: See [CHANGELOG.md](CHANGELOG.md) for `v0.3.0` (`entry_points` plugin inversion, 4-profile context budget matrix, 3-tier memory routing) and earlier releases.
+
+### CLI Quick Reference
+
+| Command | Purpose |
+| :--- | :--- |
+| `agy-gatekeeper setup --dir .` | Onboard any project with baseline snapshot & health scan |
+| `agy-gatekeeper audit-code` | Catch silent `except: pass` via Python AST |
+| `agy-gatekeeper verify --if-changed` | Run impact-analyzed real tests on modified code |
+| `agy-gatekeeper ship [--dry-run]` | Run 3-stage fail-fast release (`audit-code → verify → hook-release`) |
+| `agy-gatekeeper hook-release / hook-rollback` | Atomically publish or roll back global hook runtime |
+| `agy-gatekeeper fleet-audit --json` | Read-only multi-project alignment & template drift audit |
+| `agy-gatekeeper fork-inspect main <branch>` | AST symbol diff & hardcoded-path scanner for forks |
+| `agy-gatekeeper memory search <query>` | Recall historical decisions & constraints from local SQLite store |
 
 ### 6 Core Pillars
 
@@ -326,4 +396,10 @@ pytest -m "not slow and not real_bus" -q
   - Inspect hook shim diagnostics: `~/.gemini/antigravity/logs/hook_failures.log`
   - Bypass local Git pre-commit checks for WIP commits: `git commit -m "WIP" --no-verify`
 
-See [CONTRIBUTING.md](CONTRIBUTING.md) for modular extension rules. Licensed under [MIT](LICENSE).
+### FAQ & Compatibility
+
+- **IDE-agnostic?** Yes. CLI commands (`setup`, `audit-code`, `verify`, `fork-inspect`), snapshots, and Git hooks work on any Python 3.9+ repo regardless of editor. The 5-stage lifecycle hooks speak standard `stdin/stdout` JSON for Antigravity 2.0+ and compatible hosts.
+- **Any telemetry or network calls?** None. 100% local, zero runtime dependencies. See [SECURITY.md](SECURITY.md) for our threat model and reporting policy.
+- **Clean uninstall?** Run `pip uninstall agy-core` and (if global hooks were installed) restore `~/.gemini/antigravity/hooks.json.bak`.
+
+See [CONTRIBUTING.md](CONTRIBUTING.md), [CHANGELOG.md](CHANGELOG.md), and [docs/specs/README.md](docs/specs/README.md). Licensed under [MIT](LICENSE).
