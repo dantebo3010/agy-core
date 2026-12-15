@@ -30,7 +30,7 @@ agy-gatekeeper = "agy_builder.gatekeeper:main"
 agy-builder = "agy_builder.cli:main"
 
 [tool.setuptools.packages.find]
-include = ["agy*", "agy_builder*", "agy_os*"]
+include = ["agy*", "agy_builder*"]
 
 [tool.setuptools.package-data]
 agy_builder = ["model_catalog.json"]

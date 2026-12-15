@@ -793,6 +793,14 @@ class SessionBudgetProber:
                         else:
                             f_t.seek(last_offset)
                             delta_bytes = f_t.read()
+                            if delta_bytes and not delta_bytes.endswith(b"\n"):
+                                nl_pos = delta_bytes.rfind(b"\n")
+                                tail_part = delta_bytes[nl_pos + 1:] if nl_pos >= 0 else delta_bytes
+                                try:
+                                    json.loads(tail_part)
+                                except (ValueError, TypeError):
+                                    delta_bytes = delta_bytes[:nl_pos + 1] if nl_pos >= 0 else b""
+                                    file_size = last_offset + len(delta_bytes)
                             if not _delta_has_checkpoint(delta_bytes):
                                 acc = dict(saved["metrics"])
                                 self._scan_entries_delta(
@@ -1028,7 +1036,10 @@ def _merge_and_save_budget_warn_state(
     from .file_lock import file_lock
 
     lock_path = state_file.with_suffix(".lock")
-    with file_lock(lock_path, blocking=True, timeout=0.3):
+    with file_lock(lock_path, blocking=True, timeout=0.3) as acquired:
+        if not acquired:
+            logger.debug("跳过未持锁状态回写防并发覆写 [%s]", state_file)
+            return
         latest = _load_budget_warn_state(state_file)
         same_cycle = str(latest.get("checkpoint_sig", "")) == str(checkpoint_sig)
         base_levels = list(latest.get("warned_levels") or []) if same_cycle else []
@@ -1036,7 +1047,13 @@ def _merge_and_save_budget_warn_state(
         merged_levels = list(dict.fromkeys(base_levels + list(warned_levels or [])))
         merged_flags = list(dict.fromkeys(base_flags + list(warned_flags or [])))
         if updates:
-            latest.update(updates)
+            safe_updates = dict(updates)
+            if same_cycle and isinstance(safe_updates.get("last_scan_offset"), int):
+                prev_off = latest.get("last_scan_offset")
+                if isinstance(prev_off, int) and safe_updates["last_scan_offset"] < prev_off:
+                    safe_updates.pop("last_scan_offset", None)
+                    safe_updates.pop("metrics", None)
+            latest.update(safe_updates)
         latest["checkpoint_sig"] = checkpoint_sig
         latest["warned_levels"] = merged_levels
         latest["warned_flags"] = merged_flags
@@ -1109,7 +1126,8 @@ def handle_post_invocation(
                     f.seek(last_offset)
                     delta = f.read()
                 all_soft_warned = all(flag in warned_flags for flag in _ALL_SOFT_WARN_FLAGS)
-                has_relevant_delta = _delta_has_checkpoint(delta) or any(
+                has_cp = _delta_has_checkpoint(delta)
+                has_relevant_delta = has_cp or any(
                     marker in delta
                     for marker in (
                         b'"tool_calls"',
@@ -1125,8 +1143,8 @@ def handle_post_invocation(
                         b'"USER_INPUT"',
                     )
                 )
-                if not _delta_has_checkpoint(delta) and (all_soft_warned or not has_relevant_delta):
-                    if all_soft_warned:
+                if not has_cp and (all_soft_warned or not has_relevant_delta):
+                    if all_soft_warned and b'"tool_calls"' not in delta:
                         _merge_and_save_budget_warn_state(
                             state_file,
                             str(saved.get("checkpoint_sig") or "no_file"),
@@ -1420,9 +1438,12 @@ def detect_runtime_loop(
                 if not isinstance(tc, dict):
                     continue
                 tc_name = tc.get("name") or tc.get("tool_name") or ""
-                tc_args = tc.get("args") if isinstance(tc.get("args"), dict) else {}
                 if tc_name:
-                    call_sigs.append(_normalize_tool_sig(tc_name, tc_args))
+                    if tc_name == current_tool_name:
+                        tc_args = tc.get("args") if isinstance(tc.get("args"), dict) else {}
+                        call_sigs.append(_normalize_tool_sig(tc_name, tc_args))
+                    else:
+                        call_sigs.append(f"__other__:{tc_name}")
 
         etype = entry.get("type", "")
         if etype not in ("USER_INPUT", "PLANNER_RESPONSE", "SYSTEM_MESSAGE", "CHECKPOINT"):
