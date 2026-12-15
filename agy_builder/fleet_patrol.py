@@ -199,6 +199,8 @@ class FleetPatrol:
         healthy_count = 0
         warning_count = 0
         crash_count = 0
+        git_repos_count = git_no_repo_count = git_dirty_count = 0
+        git_no_remote_count = git_unpushed_count = git_stale_branch_count = 0
 
         if self.fleet_dir.exists() and self.fleet_dir.is_dir():
             for app_dir in sorted(self.fleet_dir.iterdir()):
@@ -301,6 +303,32 @@ class FleetPatrol:
                     except OSError as e:
                         logger.debug("读取 STATE.md 异常: %s", e)
 
+                # 6. 检查 Git 仓库健康度 (仅对已初始化 .git 的工程触发轻预警)
+                git_health: Dict[str, Any] = {"is_repo": False, "health": "NONE"}
+                try:
+                    from agy_builder.git_governor import inspect_git_health
+                    git_health = inspect_git_health(app_dir, check_stale_branches=True)
+                except Exception as git_err:
+                    logger.debug("patrol Git 探查异常 [%s]: %s", app_name, git_err)
+                if git_health.get("is_repo"):
+                    git_repos_count += 1
+                    dirty_n = int(git_health.get("dirty_count", 0))
+                    if dirty_n > 0:
+                        git_dirty_count += 1
+                        app_issues.append({"level": "WARNING", "type": "git_dirty_worktree", "detail": f"Git 工作区有 {dirty_n} 项未提交变更 (分支: {git_health.get('branch', '?')})"})
+                    if not git_health.get("has_remote", False):
+                        git_no_remote_count += 1
+                        app_issues.append({"level": "WARNING", "type": "git_no_remote", "detail": "Git 仓库未配置远端备份 (git remote 为空)"})
+                    elif int(git_health.get("ahead", 0)) > 0:
+                        git_unpushed_count += 1
+                        app_issues.append({"level": "WARNING", "type": "git_unpushed_commits", "detail": f"本地领先远端 {git_health['ahead']} 个提交未推送 (git push)"})
+                    stale_b = git_health.get("stale_branches") or []
+                    if stale_b:
+                        git_stale_branch_count += 1
+                        app_issues.append({"level": "WARNING", "type": "git_stale_branches", "detail": f"存在 {len(stale_b)} 个过期分支 (>14天): {', '.join(stale_b[:3])}"})
+                else:
+                    git_no_repo_count += 1
+
                 # 计算该应用健康评级
                 if any(i["level"] == "CRASH" for i in app_issues):
                     app_status = "CRASH"
@@ -321,7 +349,8 @@ class FleetPatrol:
                     "status": app_status,
                     "issues": app_issues,
                     "crashes_count": len(app_crashes),
-                    "snapshot_size_mb": round(snap_mb, 1)
+                    "snapshot_size_mb": round(snap_mb, 1),
+                    "git": git_health,
                 })
 
                 if app_issues:
@@ -338,7 +367,12 @@ class FleetPatrol:
                 "warning_apps": warning_count,
                 "crash_apps": crash_count,
                 "dead_letters_count": len(dead_letters),
-                "unresolved_crashes_count": len(all_crashes)
+                "unresolved_crashes_count": len(all_crashes),
+                "git_summary": {
+                    "git_repos": git_repos_count, "no_git_apps": git_no_repo_count,
+                    "dirty_apps": git_dirty_count, "no_remote_apps": git_no_remote_count,
+                    "unpushed_apps": git_unpushed_count, "stale_branch_apps": git_stale_branch_count,
+                },
             },
             "dead_letters": dead_letters,
             "apps_report": apps_report,

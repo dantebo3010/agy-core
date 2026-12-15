@@ -117,6 +117,8 @@ def register_subparsers(subparsers):
     p_close.add_argument("--summary", "-s", default="阶段性闭环归档", help="Summary description of work deliverables")
     p_close.add_argument("--keep", "-k", type=int, default=3, help="Number of latest completed milestones to retain (default: 3)")
     p_close.add_argument("--focus", "-f", default=None, help="Update active focus text in STATE.md")
+    p_close.add_argument("--commit", action="store_true", help="Opt-in verified-green git commit on close (Default-Off)")
+    p_close.add_argument("--commit-msg", default=None, help="Custom git commit message when --commit is used")
     p_close.add_argument("--json", action="store_true", help="Output JSON result")
     p_mem = subparsers.add_parser("memory", help="Show, search, or sync cross-session structured memory (SPEC-38)")
     p_mem_sub = p_mem.add_subparsers(dest="memory_action", help="Memory subaction")
@@ -154,9 +156,9 @@ def dispatch(action, args, gk, argv=None, parser=None):
             print(f"🚀 SPEC-14 极速高内聚环境探查 (Preflight Probe): 《{res['project_name']}》")
             print("=" * 65)
             print(f"当前焦点: {res['state_focus']}")
-            print(f"Git 状态: 分支 [{res['git']['branch']}] | 工作区 [{'干净' if res['git']['is_clean'] else '存在未提交变更'}]")
-            if res['git'].get('recent_commit'):
-                print(f"最近提交: {res['git']['recent_commit']}")
+            from ..git_governor import format_preflight_git_lines
+            for _gline in format_preflight_git_lines(res['git']):
+                print(_gline)
             if res.get("truth_governance"):
                 tg = res["truth_governance"]
                 print(f"真值治理: [{tg.get('truth_source')}] | 范式: [{tg.get('governance_paradigm')}]")
@@ -766,7 +768,12 @@ def dispatch(action, args, gk, argv=None, parser=None):
             return 0
         sys.exit(0)
     elif action == "close":
-        res = gk.close_workflow(target=args.target, summary=args.summary, keep_recent=args.keep, focus=args.focus)
+        _close_kw = {"target": args.target, "summary": args.summary, "keep_recent": args.keep, "focus": args.focus}
+        if getattr(args, "commit", False):
+            _close_kw["auto_commit"] = True
+        if getattr(args, "commit_msg", None):
+            _close_kw["commit_message"] = args.commit_msg
+        res = gk.close_workflow(**_close_kw)
         if args.json:
             from ..fast_json import dumps
             print(dumps(res))
@@ -782,6 +789,13 @@ def dispatch(action, args, gk, argv=None, parser=None):
                 print(f"状态瘦身: 📦 归档 {compact.get('archived_count', 0)} 条里程碑至 CHANGELOG.md (保留 {compact.get('retained_count', 0)} 条)")
                 print(f"安全快照: 🛡️ ID [{res.get('snapshot_id')}]")
                 print("会话归档: 📑 已追加至 SESSION_HISTORY.md")
+                _gc = res.get("git_close") or {}
+                if _gc.get("committed"):
+                    print(f"Git 收口: ✅ 已提交 [{_gc.get('commit_sha', '')}] ({_gc.get('branch', '')})")
+                elif _gc.get("blocked"):
+                    print(f"Git 拦截: 🛑 发现敏感文件未提交: {', '.join(_gc.get('sensitive_files', []))}")
+                elif _gc.get("reminder"):
+                    print(f"Git 提醒: 💡 {_gc['reminder']}")
             else:
                 print(f"门禁验证: 🔴 [FAIL] {res.get('error', '冒烟测试未通过')}")
             print("=" * 65)

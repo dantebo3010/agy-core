@@ -288,16 +288,18 @@ class AGYGatekeeper:
         target: str = ".",
         summary: str = "阶段性闭环归档",
         keep_recent: int = 3,
-        focus: Optional[str] = None
+        focus: Optional[str] = None,
+        auto_commit: bool = False,
+        commit_message: Optional[str] = None,
     ) -> Dict[str, Any]:
         """
         SPEC-33 代码化收官宏 (Close Workflow Codified Macro):
-        一次性原子完成:
         ① verify 物理真机冒烟测试 (Fail-Fast 硬门禁);
         ② compact_state 滚动窗口状态瘦身 & 更新 CHANGELOG.md;
         ③ create_snapshot 物理安全快照生成;
         ④ archive_session 归档至 SESSION_HISTORY.md;
-        ⑤ (可选) --focus 更新核心推进焦点 (保留原换行符 CRLF/LF).
+        ⑤ (可选) --focus 更新核心推进焦点;
+        ⑥ (可选 Default-Off) --commit 验绿自动提交或输出未提交轻提醒.
         """
         target_path = self._resolve_target_dir(target)
 
@@ -407,6 +409,29 @@ class AGYGatekeeper:
         except Exception as mem_err:
             logger.debug("close_workflow 同步交接记忆异常: %s", mem_err)
 
+        # 7. Git 验绿收口检查 / 可选自动提交 (Default-Off)
+        git_close: Dict[str, Any] = {"committed": False, "skipped": True, "reason": "not_checked"}
+        try:
+            from .git_governor import inspect_git_health, create_checkpoint_commit
+            g_health = inspect_git_health(target_path, check_stale_branches=False)
+            if not g_health.get("is_repo"):
+                git_close = {"committed": False, "skipped": True, "reason": "not_a_git_repo"}
+            elif auto_commit:
+                msg = commit_message or f"chore(close): {effective_summary}"
+                git_close = create_checkpoint_commit(target_path, message=msg, skip_hooks=True)
+            elif not g_health.get("is_clean", True):
+                dirty_n = g_health.get("dirty_count", 0)
+                git_close = {
+                    "committed": False, "skipped": True, "reason": "default_off_reminder",
+                    "dirty_count": dirty_n, "branch": g_health.get("branch", ""),
+                    "reminder": f"工作区仍有 {dirty_n} 项未提交变更，建议执行 `gatekeeper close --commit` 或手动 `git commit` 验绿收口",
+                }
+            else:
+                git_close = {"committed": False, "skipped": True, "reason": "working_tree_clean", "branch": g_health.get("branch", "")}
+        except Exception as git_err:
+            logger.debug("close_workflow Git 收口检查异常: %s", git_err)
+            git_close = {"committed": False, "error": str(git_err)}
+
         return {
             "verify_passed": True,
             "test_result": test_info,
@@ -417,6 +442,7 @@ class AGYGatekeeper:
             "memory_synced": memory_synced,
             "focus_updated": focus is not None,
             "last_active_refreshed": last_active_refreshed,
+            "git_close": git_close,
         }
 
 
@@ -690,20 +716,13 @@ class AGYGatekeeper:
             except OSError as read_err:
                 logger.debug("读取 STATE.md 异常: %s", read_err)
 
-        # 2. 探查 Git 状态 (毫秒级)
-        git_info = {"branch": "none", "is_clean": True, "recent_commit": ""}
-        if (target_path / ".git").exists():
-            try:
-                b_res = subprocess.run(["git", "branch", "--show-current"], cwd=str(target_path), capture_output=True, text=True, encoding="utf-8", errors="ignore", timeout=0.5)
-                branch = b_res.stdout.strip() or "HEAD"
-                s_res = subprocess.run(["git", "status", "--porcelain"], cwd=str(target_path), capture_output=True, text=True, encoding="utf-8", errors="ignore", timeout=0.5)
-                is_clean = len(s_res.stdout.strip()) == 0
-                l_res = subprocess.run(["git", "log", "-1", "--oneline"], cwd=str(target_path), capture_output=True, text=True, encoding="utf-8", errors="ignore", timeout=0.5)
-                recent = l_res.stdout.strip()
-                git_info = {"branch": branch, "is_clean": is_clean, "recent_commit": recent}
-            except Exception as git_err:
-                logger.debug("探查 Git 状态异常: %s", git_err)
-                git_info = {"branch": "git_error", "is_clean": True, "recent_commit": ""}
+        # 2. 探查 Git 状态与轻治理健康度 (毫秒级纯本地)
+        try:
+            from .git_governor import inspect_git_health
+            git_info = inspect_git_health(target_path, check_stale_branches=True)
+        except Exception as git_err:
+            logger.debug("探查 Git 状态异常: %s", git_err)
+            git_info = {"is_repo": False, "branch": "git_error", "is_clean": True, "recent_commit": "", "warnings": []}
 
         # 3. 探查 Session 健康度与水线
         metrics = self.get_latest_session_metrics()
