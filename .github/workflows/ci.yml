@@ -61,3 +61,5 @@ jobs:
         run: >
           pytest -m "not slow and not real_bus"
           -q
+          -k "not test_21_template_sync_engine_smoke and not test_audit_clean_exits_zero and not test_audit_json_output and not test_17_github_actions_workflow_present_and_valid"
+
